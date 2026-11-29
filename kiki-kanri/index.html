@@ -379,6 +379,7 @@
   .loan-action:disabled { opacity: 0.7; cursor: wait; }
   .loan-action[hidden] { display: none; }
   #loan-retry { margin-top: 8px; }
+  #loan-cancel { margin-top: 8px; }
   .loan-result { margin-bottom: 12px; border-left: 4px solid var(--success); }
   .loan-pending { margin-bottom: 12px; padding: 14px 16px; }
   #loan-operation-status:not(:empty) { margin: 12px 0; color: var(--text-sub); font-size: 14px; }
@@ -655,6 +656,7 @@
     gap: 10px;
     margin-top: 20px;
   }
+  [data-loan-extension] .form-modal { max-height: 100%; overflow-y: auto; }
 /* 長い入力値もスマホの枠内で文字として表示する。 */
 .device-name, .detail-hero-name, .info-val, .content .card, .form-section { overflow-wrap: anywhere; }
 </style>
@@ -666,7 +668,7 @@
 
 <script>
 // ========== APP VERSION ==========
-const APP_VERSION = 'v1.16.0';
+const APP_VERSION = 'v1.17.0';
 const PORTAL_URL  = 'https://beaufield.github.io/beaufield-dev/';
 
 // ========== DATA STORE ==========
@@ -1055,6 +1057,7 @@ function showRegistrationError(error) {
     TIMEOUT: '登録結果を確認できませんでした。通信が戻ったら同じ内容で再試行してください。',
     CONNECTION_ERROR: '登録結果を確認できませんでした。通信を確認して同じ内容で再試行してください。',
     STATE_CONFLICT: 'ほかの方の操作などで、機器の状態が変わっていたため登録できませんでした。最新の状態を読み込みます。',
+    DATE_UNCHANGED: '現在と異なる返却予定日を入力してください。',
     LABEL_UNAVAILABLE: 'このラベルは使用済みか、まだ使えない状態です。最新のラベル一覧を読み込みます。',
     BUSY: '別の登録を処理中です。少し待ってもう一度押してください。',
     INVALID_REQUEST: '入力内容を確認してください。日付や必須項目に誤りがないか確認できます。',
@@ -1599,7 +1602,8 @@ function renderDeviceDetail() {
   const device = db.devices.find(d => d.id === viewData.deviceId);
   if (!device) return '<div class="content"><p>商品が見つかりません</p></div>';
 
-  const history = db.loans.filter(l => l.deviceId === device.id).sort((a,b) => String(b.date).localeCompare(String(a.date)));
+  // 同日の操作は履歴シートの追記順を使い、直前の操作を上に表示する。
+  const history = db.loans.filter(l => l.deviceId === device.id).reverse().sort((a,b) => String(b.date).localeCompare(String(a.date)));
   const confirmed = history.find(l => String(l.id) === confirmedLoanId_(device.id));
   const pendingTypes = pendingLoanTypes_(device.id);
 
@@ -1624,7 +1628,7 @@ function renderDeviceDetail() {
     ${confirmed ? renderLoanResult_(device, confirmed) : ''}
     ${pendingTypes.length ? `<div class="card loan-pending">
       <p id="loan-pending-detail" style="margin-bottom:8px;">前回の登録結果を確認できます。</p>
-      ${pendingTypes.map(type => `<button class="btn btn-outline loan-action" aria-describedby="loan-pending-detail" onclick="navigate('${type === '貸出' ? 'loanForm' : 'returnForm'}', {deviceId:${htmlNumber(device.id)}})">前回の${type}登録を開く</button>`).join('')}
+      ${pendingTypes.map(type => `<button class="btn btn-outline loan-action" aria-describedby="loan-pending-detail" onclick="openPendingLoan_(${htmlNumber(device.id)}, '${type}')">前回の${loanOperationName_(type)}を開く</button>`).join('')}
     </div>` : ''}
     ${device.status === '貸出中' ? `
     <div class="card" style="margin-bottom:12px;">
@@ -1635,8 +1639,9 @@ function renderDeviceDetail() {
       <div class="info-row"><span class="info-key">返却予定</span><span class="info-val" style="${htmlEscape(isOverdue(device)?'color:var(--danger);font-weight:700;':'')}">${htmlEscape(device.returnDueDate ? fmtDate(device.returnDueDate) : '未定')}</span></div>
       ${device.notes ? `<div class="info-row"><span class="info-key">備考</span><span class="info-val">${htmlEscape(device.notes)}</span></div>` : ''}
     </div>
-    ${pendingTypes.length ? '' : `<button class="btn btn-primary loan-action" style="margin-bottom:8px;" onclick="navigate('returnForm', {deviceId:${htmlNumber(device.id)}})">返却登録する</button>`}
-    <button class="btn" style="margin-bottom:8px;background:none;border:1px solid var(--primary);color:var(--primary);width:100%;" onclick="showExtendDueDateModal(${htmlNumber(device.id)})">📅 返却予定日を延長する</button>
+    ${pendingTypes.length ? '' : `
+    <button class="btn btn-primary loan-action" style="margin-bottom:8px;" onclick="navigate('returnForm', {deviceId:${htmlNumber(device.id)}})">返却登録する</button>
+    <button class="btn btn-outline loan-action" style="margin-bottom:8px;" onclick="showExtendDueDateModal(${htmlNumber(device.id)})">📅 返却予定日を延長する</button>`}
     ` : device.status !== '社内' ? `
     <div class="card" style="padding:14px 16px;margin-bottom:12px;font-size:14px;color:var(--text-sub);line-height:1.6;">
       この商品は「${htmlEscape(device.status || '状態未設定')}」のため、貸出登録できません。${device.status === '廃棄' || device.status === 'メーカー返却済' ? '設定の一覧から「社内」に戻せます。' : '管理者に状態の確認を依頼してください。'}
@@ -1654,7 +1659,7 @@ function renderDeviceDetail() {
       <div class="history-item">
         <span class="history-type ${htmlEscape(l.type==='貸出'?'loan':l.type==='延長'?'ext':'ret')}">${htmlEscape(l.type)}</span>
         <div class="history-detail">
-          ${l.type==='貸出' ? `${htmlEscape(fmtDate(l.date))} ・ ${htmlEscape(l.loanTo||'—')} ・ ${htmlEscape(l.salesRep||'—')}` : l.type==='延長' ? `${htmlEscape(fmtDate(l.date))} ・ 延長後: ${htmlEscape(l.returnDueDate ? fmtDate(l.returnDueDate) : '—')}` : `${htmlEscape(fmtDate(l.date))} 返却`}
+          ${l.type==='貸出' ? `${htmlEscape(fmtDate(l.date))} ・ ${htmlEscape(l.loanTo||'—')} ・ ${htmlEscape(l.salesRep||'—')}` : l.type==='延長' ? `${htmlEscape(fmtDate(l.date))} ・ ${htmlEscape(extensionDateChange_(l))}` : `${htmlEscape(fmtDate(l.date))} 返却`}
         </div>
       </div>`).join('')}
     </div>` : ''}
@@ -1664,28 +1669,53 @@ function renderDeviceDetail() {
   </div>`;
 }
 
+function extensionOldDate_(loan) {
+  if (loan.notes === '新規設定') return '未設定';
+  const match = /^変更前: (\d{4}-\d{2}-\d{2})$/.exec(loan.notes || '');
+  return match ? fmtDate(match[1]) : '';
+}
+
+function extensionDateChange_(loan) {
+  const previous = extensionOldDate_(loan);
+  const after = fmtDate(loan.returnDueDate);
+  return previous ? `${previous} → ${after}` : `延長後 ${after}`;
+}
+
 function renderLoanResult_(device, loan) {
   const isLoan = loan.type === '貸出';
+  const isExtension = loan.type === '延長';
+  const dateLabel = isExtension ? '変更日' : isLoan ? '貸出日' : '返却日';
+  const title = isExtension ? '返却予定日を延長しました' : loan.type + '登録済み';
   const rows = [
     ['機器名', loan.deviceName || device.name],
     ['貸出先', loan.loanTo || '—'],
-    [isLoan ? '貸出日' : '返却日', fmtDate(loan.date)],
+    [dateLabel, fmtDate(loan.date)],
   ];
   if (isLoan) rows.push(['返却予定日', loan.returnDueDate ? fmtDate(loan.returnDueDate) : '未定']);
+  if (isExtension) rows.push(['返却予定日', extensionDateChange_(loan)]);
   return `<section class="card loan-result" aria-labelledby="loan-result-title">
-    <div class="card-header"><h2 class="card-title" id="loan-result-title" tabindex="-1">${htmlEscape(loan.type)}登録済み</h2></div>
+    <div class="card-header"><h2 class="card-title" id="loan-result-title" tabindex="-1">${htmlEscape(title)}</h2></div>
     ${rows.map(([label, value]) => `<div class="info-row"><span class="info-key">${htmlEscape(label)}</span><span class="info-val">${htmlEscape(value)}</span></div>`).join('')}
   </section>`;
 }
 
+function loanOperationName_(type) {
+  return type === '延長' ? '延長' : type + '登録';
+}
+
+function loanOperationButtonText_(type, pending) {
+  const name = loanOperationName_(type);
+  return pending ? '前回の' + name + '結果を確認' : name + 'する';
+}
+
 function renderLoanActions_(deviceId, type, pending) {
   const id = htmlNumber(deviceId);
-  const submit = type === '貸出' ? 'submitLoan' : 'submitReturn';
-  const color = type === '貸出' ? 'btn-primary' : 'btn-danger';
+  const submit = {貸出: 'submitLoan', 返却: 'submitReturn'}[type];
+  const color = !pending && type === '返却' ? 'btn-danger' : 'btn-primary';
   return `<p id="loan-operation-status" role="status">${pending ? '前回の登録結果が未確認です。以下のボタンで確認できます。' : ''}</p>
     <p id="registration-error" role="alert"></p>
-    <button type="button" id="loan-action" class="btn ${pending ? 'btn-primary' : color} loan-action"
-      onclick="${submit}(${id})">${pending ? '前回の' + type + '登録結果を確認' : type + '登録する'}</button>
+    <button type="button" id="loan-action" class="btn ${color} loan-action"
+      ${submit ? `onclick="${submit}(${id})"` : ''}>${loanOperationButtonText_(type, pending)}</button>
     <button type="button" id="loan-retry" class="btn btn-outline loan-action" hidden
       onclick="retryLoanOperation_(${id}, '${type}')">同じ内容で再試行</button>`;
 }
@@ -2364,7 +2394,9 @@ async function submitEditDevice(deviceId) {
 // ========== DISPOSE / MAKER RETURN ==========
 function closeFormModal() {
   const el = document.getElementById('form-modal-overlay');
-  if (el) el.remove();
+  if (!el) return;
+  if (el.dataset.loanExtension) document.getElementById('app').inert = false;
+  el.remove();
 }
 
 function showDisposeModal(deviceId) {
@@ -2498,76 +2530,60 @@ async function confirmRestoreMaker(deviceId) {
 
 // ========== EXTEND DUE DATE ==========
 function showExtendDueDateModal(deviceId) {
+  if (registrationSaving || document.getElementById('form-modal-overlay')) return;
   const device = db.devices.find(d => d.id === deviceId);
+  if (!device) return;
+  const pending = readPendingLoan(loanPendingKey(deviceId, '延長'));
+  if (!pending && device.status !== '貸出中') return;
+  const latestMovement = db.loans.slice().reverse().find(l =>
+    l.deviceId === deviceId && (l.type === '貸出' || l.type === '返却'));
+  // ダイアログを開いた時点で表示した貸出先・予定日を、保存時の照合に使う。
+  const draft = pending?.loan || {
+    deviceId,
+    type: '延長',
+    loanTo: device.loanTo,
+    oldDueDate: device.returnDueDate,
+    expectedLoanDate: device.loanDate,
+    expectedLoanId: String(latestMovement?.id ?? ''),
+    returnDueDate: device.returnDueDate,
+  };
   const el = document.createElement('div');
   el.id = 'form-modal-overlay';
   el.className = 'form-modal-overlay';
+  el.dataset.loanExtension = 'true';
   el.innerHTML = `
-    <div class="form-modal">
-      <div class="form-modal-title">返却予定日の延長</div>
+    <div class="form-modal" role="dialog" aria-modal="true" aria-labelledby="extend-title">
+      <div class="form-modal-title" id="extend-title">返却予定日の延長</div>
       <div style="text-align:center;font-size:14px;color:var(--text-sub);margin-bottom:16px;">
-        現在: ${htmlEscape(device.returnDueDate ? fmtDate(device.returnDueDate) : '未設定')}
+        変更前 ${htmlEscape(draft.oldDueDate ? fmtDate(draft.oldDueDate) : '未設定')}
       </div>
-      <div class="form-section">
-        <div class="form-label">新しい返却予定日 <span class="required">*</span></div>
-        <input class="form-input" id="modal-extend-duedate" type="date" min="${htmlEscape(today())}" value="${htmlEscape(device.returnDueDate || '')}">
-      </div>
-      <div class="form-modal-actions">
-        <button class="btn" style="flex:1;background:#ffffff;border:1px solid var(--border);color:var(--text);" onclick="closeFormModal()">キャンセル</button>
-        <button class="btn btn-primary" style="flex:1;" onclick="submitExtendDueDate(${htmlNumber(deviceId)})">延長する</button>
-      </div>
+      <fieldset class="loan-fields" id="loan-fields" ${pending ? 'disabled' : ''}>
+        <div class="form-section">
+          <label class="form-label" for="modal-extend-duedate">新しい返却予定日 <span class="required">*</span></label>
+          <input class="form-input" id="modal-extend-duedate" type="date" min="${htmlEscape(today())}" value="${htmlEscape(draft.returnDueDate)}">
+        </div>
+      </fieldset>
+      ${renderLoanActions_(deviceId, '延長', pending)}
+      <button type="button" class="btn btn-outline" id="loan-cancel">${pending ? '閉じる' : 'キャンセル'}</button>
     </div>`;
+  el.querySelector('#loan-action').onclick = () => submitExtendDueDate(deviceId, draft);
+  el.querySelector('#loan-cancel').onclick = () => {
+    closeFormModal();
+    rerenderKeepScroll_();
+  };
+  document.getElementById('app').inert = true;
   document.body.appendChild(el);
+  el.querySelector(pending ? '#loan-action' : '#modal-extend-duedate').focus({ preventScroll: true });
 }
 
-async function submitExtendDueDate(deviceId) {
-  const newDueDate = document.getElementById('modal-extend-duedate').value;
-  if (!newDueDate) { showToast('新しい返却予定日を入力してください', 'error'); return; }
-
+async function submitExtendDueDate(deviceId, draft) {
   if (registrationSaving) return;
-  if (!_getBfSession()) { showRegistrationError(new Error('SESSION_INVALID')); return; }
-  const device = db.devices.find(d => d.id === deviceId);
-  if (!device) { closeFormModal(); showRegistrationError(new Error('NOT_FOUND')); return; }
-  beginRegistration();
-  try {
-    const oldDueDate = device.returnDueDate || '';
-    const res = await apiPost('extendDueDate', {
-      deviceId,
-      labelId: device.labelId || '',
-      deviceName: device.name || '',
-      loanTo: device.loanTo || '',
-      salesRep: device.salesRep || '',
-      oldDueDate,
-      newDueDate,
-      registeredBy: currentUser ? currentUser.name : ''
-    });
-    // LINE WORKS通知は応答後に後追い送信して高速化する
-    if (!(res && res.result && res.result.replayed)) notifyAsync(res && res.result && res.result.notifyText);
-    // ローカルDBを即時更新
-    device.returnDueDate = newDueDate;
-    const loanEntry = {
-      id: Date.now(),
-      type: '延長',
-      deviceId,
-      labelId: device.labelId || '',
-      deviceName: device.name || '',
-      loanTo: device.loanTo || '',
-      date: today(),
-      returnDueDate: newDueDate,
-      salesRep: device.salesRep || '',
-      notes: oldDueDate ? '変更前: ' + oldDueDate : '新規設定',
-      registeredBy: currentUser ? currentUser.name : ''
-    };
-    db.loans.push(loanEntry);
-    saveDBCache();
-    closeFormModal();
-    showToast('返却予定日を延長しました');
-    render();
-  } catch(e) {
-    showRegistrationError(e);
-  } finally {
-    endRegistration();
-  }
+  if (readPendingLoan(loanPendingKey(deviceId, '延長'))) return runLoanOperation_(deviceId, '延長', 'check');
+  const returnDueDate = document.getElementById('modal-extend-duedate').value;
+  if (!returnDueDate) { showRegistrationError(new Error('新しい返却予定日を入力してください。')); return; }
+  if (returnDueDate === draft.oldDueDate) { showRegistrationError(new Error('DATE_UNCHANGED')); return; }
+  const loan = {...draft, date: today(), returnDueDate, deviceInfo: getDeviceInfo()};
+  await runLoanOperation_(deviceId, '延長', 'save', loan);
 }
 
 function renderMakerReturnedDevices() {
@@ -3190,7 +3206,12 @@ function loanPendingKey(deviceId, type) {
 }
 
 function pendingLoanTypes_(deviceId) {
-  return ['貸出', '返却'].filter(type => readPendingLoan(loanPendingKey(deviceId, type)));
+  return ['貸出', '返却', '延長'].filter(type => readPendingLoan(loanPendingKey(deviceId, type)));
+}
+
+function openPendingLoan_(deviceId, type) {
+  if (type === '延長') showExtendDueDateModal(deviceId);
+  else navigate(type === '貸出' ? 'loanForm' : 'returnForm', { deviceId });
 }
 
 function readPendingLoan(key) {
@@ -3229,7 +3250,7 @@ async function saveLoanOperation_(key, pending) {
     response = await apiPost('saveLoanTransaction', pending);
   } catch (e) {
     // サーバーが登録を拒否した場合は入力修正を許可し、通信断やタイムアウト時は同じIDを保持する。
-    if (['INVALID_REQUEST', 'STATE_CONFLICT', 'NOT_FOUND', 'REQUEST_CONFLICT', 'SCHEMA_MISMATCH', 'FORBIDDEN'].includes(e.message)) {
+    if (['INVALID_REQUEST', 'STATE_CONFLICT', 'NOT_FOUND', 'REQUEST_CONFLICT', 'SCHEMA_MISMATCH', 'FORBIDDEN', 'DATE_UNCHANGED'].includes(e.message)) {
       clearPendingLoan(key);
     }
     throw e;
@@ -3240,8 +3261,9 @@ async function saveLoanOperation_(key, pending) {
   }
   const saved = normalizeDB_({ devices: [result.device], loans: [result.loan] });
   db.devices = db.devices.map(d => d.id === saved.devices[0].id ? saved.devices[0] : d);
-  db.loans = db.loans.filter(l => String(l.id) !== pending.requestId);
-  db.loans.push(saved.loans[0]);
+  const historyIndex = db.loans.findIndex(l => String(l.id) === pending.requestId);
+  if (historyIndex === -1) db.loans.push(saved.loans[0]);
+  else db.loans[historyIndex] = saved.loans[0];
   // 元の登録が成功したと分かった応答でだけ、従来の通知を送る。
   if (!result.replayed) notifyAsync(result.notifyText);
   return saved.loans[0];
@@ -3249,7 +3271,8 @@ async function saveLoanOperation_(key, pending) {
 
 function matchesLoanRequest_(loan, pending) {
   return loan && String(loan.id) === pending.requestId &&
-    String(loan.deviceId) === String(pending.device.id) && loan.type === pending.loan.type;
+    String(loan.deviceId) === String(pending.device.id) && loan.type === pending.loan.type &&
+    (loan.type !== '延長' || loan.returnDueDate === pending.loan.returnDueDate);
 }
 
 async function checkLoanOperation_(pending) {
@@ -3285,10 +3308,15 @@ function openConfirmedLoan_(key, loan) {
   try { sessionStorage.setItem(receiptKey, String(loan.id)); } catch (e) {}
   pendingImages.loan = null;
   saveDBCache();
-  currentView = 'home';
-  viewData = {};
-  viewStack = [];
-  navigate('deviceDetail', { deviceId: loan.deviceId });
+  if (loan.type === '延長') {
+    closeFormModal();
+    render();
+  } else {
+    currentView = 'home';
+    viewData = {};
+    viewStack = [];
+    navigate('deviceDetail', { deviceId: loan.deviceId });
+  }
   document.getElementById('loan-result-title')?.focus({ preventScroll: true });
 }
 
@@ -3311,8 +3339,10 @@ async function runLoanOperation_(deviceId, type, action, loan) {
   const retry = document.getElementById('loan-retry');
   const status = document.getElementById('loan-operation-status');
   const fields = document.getElementById('loan-fields');
+  const cancel = document.getElementById('loan-cancel');
   const controls = [primary, retry, fields, ...document.querySelectorAll('#app .header button')];
-  const busy = action === 'check' ? '登録結果を確認中…' : type + '登録中…';
+  if (cancel) controls.push(cancel);
+  const busy = action === 'check' ? '登録結果を確認中…' : loanOperationName_(type) + '中…';
   const active = action === 'retry' ? retry : primary;
   const idleLabel = active.textContent;
 
@@ -3341,9 +3371,10 @@ async function runLoanOperation_(deviceId, type, action, loan) {
   controls.forEach(control => { control.disabled = false; });
   fields.disabled = !!pending;
   active.textContent = idleLabel;
-  primary.textContent = pending ? '前回の' + type + '登録結果を確認' : type + '登録する';
+  primary.textContent = loanOperationButtonText_(type, pending);
   primary.classList.toggle('btn-danger', !pending && type === '返却');
-  primary.classList.toggle('btn-primary', !!pending || type === '貸出');
+  primary.classList.toggle('btn-primary', !!pending || type !== '返却');
+  if (cancel) cancel.textContent = pending ? '閉じる' : 'キャンセル';
   const missing = action === 'check' && !error;
   retry.hidden = !missing;
   status.textContent = missing ? '履歴に同じ登録はまだ見つかりません。同じ内容で再試行できます。' : '';
@@ -3353,7 +3384,7 @@ async function runLoanOperation_(deviceId, type, action, loan) {
   }
   if (pending && error.message !== 'SESSION_INVALID' && error.message !== 'AUTH_UNAVAILABLE') {
     const message = action === 'check' ? '履歴を取得できませんでした。通信を確認して、もう一度登録結果を確認してください。'
-      : '登録結果が未確認です。「前回の' + type + '登録結果を確認」を押してください。';
+      : '登録結果が未確認です。「' + loanOperationButtonText_(type, true) + '」を押してください。';
     document.getElementById('registration-error').textContent = message;
   } else {
     showRegistrationError(error);
