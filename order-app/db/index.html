@@ -330,21 +330,15 @@
     .confirm-item-name { flex: 1; font-size: 14px; font-weight: 500; min-width: 0; word-break: break-all; }
     .confirm-item-qty  { font-size: 16px; font-weight: 700; color: var(--primary); white-space: nowrap; }
 
-    /* 出力・保存完了の「お知らせ表示」。ボタンと誤認されないよう、
-       塗りつぶしボタンとは別物の淡色アラートバー（左アクセント枠・左寄せ）にする。 */
-    .complete-banner {
-      background: #E7F8EC;
-      color: #1B7A38;
-      border: 1px solid #B7E7C6;
-      border-left: 5px solid var(--success);
-      padding: 11px 14px;
-      border-radius: 8px;
-      text-align: left;
-      font-size: 14px;
-      font-weight: 700;
-      margin-bottom: 12px;
-      cursor: default;
-    }
+    .cart-output-status { border-left: 4px solid var(--primary); scroll-margin: 72px 0; }
+    .cart-output-status[data-result="done"] { border-left-color: var(--success); }
+    .cart-output-status dl { margin: 8px 0 0; }
+    .cart-output-status dl div { display: grid; grid-template-columns: 5.5em minmax(0, 1fr); gap: 8px; padding: 5px 0; }
+    .cart-output-status dt { color: var(--text-light); }
+    .cart-output-status dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+    .cart-output-note { margin-top: 8px; font-size: 13px; line-height: 1.5; }
+    .cart-output-status button { margin-top: 8px; }
+    #btn-order-check[hidden], #btn-confirm-edit[hidden], #new-order-wrap [hidden] { display: none; }
 
     .order-summary-card {
       background: #fff;
@@ -1051,8 +1045,6 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 
   <!-- ステップC: 確認・出力 -->
   <div id="step-confirm" style="display:none">
-    <div id="complete-banner" class="complete-banner" style="display:none">✅ 出力・保存しました（履歴に登録済み）</div>
-    <div id="save-status" style="display:none;margin-bottom:10px;font-size:12px;line-height:1.6"></div>
     <div class="card">
       <div class="card-label">発注内容確認</div>
       <div id="confirm-header"></div>
@@ -1060,24 +1052,29 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
       <div id="confirm-total"></div>
       <section id="confirm-supply-review" class="order-supply-card" aria-live="polite"></section>
     </div>
+    <section id="cart-output-status" class="card cart-output-status" aria-labelledby="cart-output-title">
+      <div id="cart-output-title" class="card-label">この発注の状況</div>
+      <div id="save-status" role="status" aria-atomic="true"></div>
+      <button id="btn-order-check" type="button" class="btn btn-outline" hidden onclick="retryOrderSave()">この発注の保存結果を確認</button>
+    </section>
     <div id="output-btns">
-      <button id="btn-csv"         class="btn btn-primary"   onclick="outputCSV()"        style="margin-bottom:8px">📥 CSV出力</button>
-      <button id="btn-pdf"         class="btn btn-outline"   onclick="outputPDF()"        style="margin-bottom:8px">📄 PDF保存</button>
-      <button id="btn-text"        class="btn btn-secondary" onclick="outputText()"       style="margin-bottom:8px;display:none">💬 テキスト出力</button>
-      <button id="btn-grandex-pdf"  class="btn btn-secondary" onclick="outputGrandexPDF()"  style="margin-bottom:8px;display:none">📋 グランデックス発注書 出力</button>
-      <button id="btn-chiyoda-pdf"    class="btn btn-secondary" onclick="outputChiyodaPDF()"    style="margin-bottom:8px;display:none">📋 千代田化学発注書 出力</button>
-      <button id="btn-sato-ox-pdf" class="btn btn-secondary" onclick="outputSatoOxPDF()" style="margin-bottom:8px;display:none">📋 ティアーズオキシ専用発注書 出力</button>
-      <button id="btn-pacific-pdf" class="btn btn-secondary" onclick="outputPacificPDF()" style="margin-bottom:8px;display:none">📋 パシフィックプロダクツ発注書 出力</button>
-      <button id="btn-alpenrose-pdf"  class="btn btn-secondary" onclick="outputAlpenrosePDF()"  style="margin-bottom:8px;display:none">📋 アルペンローゼ発注書 出力</button>
-      <button id="btn-melos-pdf"      class="btn btn-secondary" onclick="outputMelosPDF()"      style="margin-bottom:8px;display:none">📋 メロス発注書 出力</button>
-      <button id="btn-aderans-pdf"    class="btn btn-secondary" onclick="outputAderansPDF()"    style="margin-bottom:8px;display:none">📋 アデランス発注書 出力</button>
-      <button id="btn-web-record"     class="btn btn-primary"   onclick="outputWebRecord()"     style="margin-bottom:8px;display:none">📝 発注記録として保存</button>
+      <button id="btn-csv" class="btn btn-primary" onclick="runCartOutput(this, outputCSV, 'CSV')" style="margin-bottom:8px">📥 CSV出力</button>
+      <button id="btn-pdf" class="btn btn-outline" onclick="runCartOutput(this, outputPDF, 'PDF')" style="margin-bottom:8px">📄 PDF保存</button>
+      <button id="btn-text" class="btn btn-secondary" onclick="runCartOutput(this, outputText, 'テキスト')" style="margin-bottom:8px;display:none">💬 テキスト出力</button>
+      <button id="btn-grandex-pdf" class="btn btn-secondary" onclick="runCartOutput(this, outputGrandexPDF, '発注書')" style="margin-bottom:8px;display:none">📋 グランデックス発注書 出力</button>
+      <button id="btn-chiyoda-pdf" class="btn btn-secondary" onclick="runCartOutput(this, outputChiyodaPDF, '発注書')" style="margin-bottom:8px;display:none">📋 千代田化学発注書 出力</button>
+      <button id="btn-sato-ox-pdf" class="btn btn-secondary" onclick="runCartOutput(this, outputSatoOxPDF, '発注書')" style="margin-bottom:8px;display:none">📋 ティアーズオキシ専用発注書 出力</button>
+      <button id="btn-pacific-pdf" class="btn btn-secondary" onclick="runCartOutput(this, outputPacificPDF, '発注書')" style="margin-bottom:8px;display:none">📋 パシフィックプロダクツ発注書 出力</button>
+      <button id="btn-alpenrose-pdf" class="btn btn-secondary" onclick="runCartOutput(this, outputAlpenrosePDF, '発注書')" style="margin-bottom:8px;display:none">📋 アルペンローゼ発注書 出力</button>
+      <button id="btn-melos-pdf" class="btn btn-secondary" onclick="runCartOutput(this, outputMelosPDF, '発注書')" style="margin-bottom:8px;display:none">📋 メロス発注書 出力</button>
+      <button id="btn-aderans-pdf" class="btn btn-secondary" onclick="runCartOutput(this, outputAderansPDF, '発注書')" style="margin-bottom:8px;display:none">📋 アデランス発注書 出力</button>
+      <button id="btn-web-record" class="btn btn-primary" onclick="runCartOutput(this, outputWebRecord, 'Web記録')" style="margin-bottom:8px;display:none">📝 発注記録として保存</button>
     </div>
     <div id="new-order-wrap" style="display:none">
       <button class="btn btn-outline" onclick="resumeOrderForRevision()" style="margin-bottom:8px">✏️ 修正発注（内容を変えて再発注）</button>
       <button class="btn btn-success" onclick="startNewOrder()">➕ 新しい発注を始める</button>
     </div>
-    <button class="btn btn-ghost" onclick="goToInput()" style="margin-top:8px">← 商品入力に戻る</button>
+    <button id="btn-confirm-edit" class="btn btn-ghost" onclick="goToInput()" style="margin-top:8px">← 商品入力に戻る</button>
   </div>
 
 </div>
@@ -1585,7 +1582,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.99.1-db';
+const APP_VERSION    = 'v1.100.0-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -3910,12 +3907,12 @@ function goToConfirm() {
 function goToInput() {
   showStep('step-input');
   document.getElementById('header-sub').textContent = '商品入力中 | ' + currentOrder.supplierName;
-  document.getElementById('complete-banner').style.display = 'none';
-  document.getElementById('new-order-wrap').style.display  = 'none';
-  document.getElementById('output-btns').style.display     = 'block';
 }
 
 function startNewOrder() {
+  if (orderRequestId && !savedOrderNo && !savedOrderInactive && !confirm(
+    'この発注の確認を中断して、新しい発注を始めますか？ 未確定の控えは設定画面で確認できます。'
+  )) return;
   cartItems = []; savedOrderNo = null; orderRequestId = null; revisionBaseOrderNo = null; savedOrderInactive = null;
   currentOrder = { supplierCode: '', supplierName: '', fax: '', staff: '', date: '', outputType: '' };
   saveCart();
@@ -3937,6 +3934,7 @@ function resumeOrderForRevision() {
   revisionBaseOrderNo = savedOrderNo; // 修正前の発注Noを記憶
   savedOrderNo = null;
   orderRequestId = null; // 修正内容は新しい保存リクエストとして扱う
+  cartOutputFeedback = {};
   goToInput();
   showToast('修正発注モード：内容を変更後、再度出力してください', 'success');
 }
@@ -4407,6 +4405,7 @@ function saveCart() {
   // ※同一カートを複数形式で出力する場合は saveCart が呼ばれない＝フラグ維持で重複保存を防ぐ。
   savedOrderNo = null;
   orderRequestId = null; // カート内容が変わった＝新しい発注リクエストとして扱う
+  cartOutputFeedback = {};
   sessionStorage.setItem(SS_CART, JSON.stringify(cartItems));
   saveOrderMeta();
   // カートが変わる経路はすべてここを通るので、復帰導線の表示もここで揃えておく
@@ -4483,7 +4482,7 @@ function renderCartResumeBanner() {
       <div class="cart-resume-title">🛒 作成中の発注があります</div>
       <div class="cart-resume-sub">${escHtml(supName)}${escHtml(dateNote)} ／ ${cartItems.length}品目・計${totalQty}点</div>
       <div class="cart-resume-acts">
-        <button class="btn btn-primary btn-sm" onclick="resumeCart()">続きから入力する →</button>
+        <button class="btn btn-primary btn-sm" onclick="resumeCart()">${savedOrderNo || orderRequestId ? 'この発注の状況を見る →' : '続きから入力する →'}</button>
         <button class="btn btn-outline btn-sm" onclick="discardCart()">破棄する</button>
       </div>
     </div>`;
@@ -4513,6 +4512,12 @@ function resumeCart() {
   }
   if (!currentOrder.date) { currentOrder.date = resolveOrderDate(); saveOrderMeta(); }
   switchScreen('order');
+  if (savedOrderNo || orderRequestId) {
+    renderConfirmPage(); showStep('step-confirm');
+    document.getElementById('header-sub').textContent = '確認・出力 | ' + currentOrder.supplierName;
+    document.getElementById('cart-output-status').scrollIntoView({ block: 'nearest' });
+    return;
+  }
   goToInput();
   updateInputHeader();
   renderItemList();
@@ -4652,11 +4657,8 @@ function renderConfirmPage() {
       ${!hasPrices ? '　※仕入金額はCSV再読込後に反映されます' : ''}
     </div>`;
 
-  document.getElementById('complete-banner').style.display = 'none';
-  document.getElementById('new-order-wrap').style.display  = 'none';
-  document.getElementById('output-btns').style.display     = 'block';
-  _setOrderSaveStatus('none');
   applyOutputButtons();
+  renderCartOutputStatus();
   refreshConfirmOrderSupply();
 }
 
@@ -4801,7 +4803,7 @@ function _newOrderOutboxEntry(outputType) {
     err.code = 'ORDER_OUTBOX_LIMIT';
     throw err;
   }
-  orderRequestId = _generateRequestId();
+  const requestId = _generateRequestId();
   const itemsSnapshot = cartItems.map(item => ({
     janCode: item.janCode || '', code: item.code || '', name: item.name || '',
     qty: item.qty || 0, unit: item.unit || '', memo: item.memo || '',
@@ -4813,16 +4815,17 @@ function _newOrderOutboxEntry(outputType) {
     action: 'saveOrder', date: currentOrder.date,
     supplierCode: currentOrder.supplierCode, supplierName: currentOrder.supplierName,
     fax: currentOrder.fax, staff: currentOrder.staff, outputType,
-    items: JSON.stringify(itemsSnapshot), requestId: orderRequestId
+    items: JSON.stringify(itemsSnapshot), requestId
   };
   if (revisionBaseOrderNo) params.revisionBaseOrderNo = revisionBaseOrderNo;
   const entry = {
-    requestId: orderRequestId,
+    requestId,
     userId: String(currentUser.user_id || ''),
     createdAt: Date.now(), updatedAt: Date.now(), status: 'READY',
     params
   };
   _upsertOrderOutbox(entry); // ネットワークへ出す前に永続化する
+  orderRequestId = requestId;
   return entry;
 }
 
@@ -5141,6 +5144,8 @@ async function recoverPendingOrders(manual = false) {
     }
   }
   updateOrderOutboxStatus();
+  // 起動時・履歴画面からの復旧で、開いているカートの結果も更新する。
+  try { renderCartOutputStatus(); } catch(e) { console.warn('[order outbox] cart status refresh failed:', e); }
   if (manual || completed > 0) {
     const remaining = _readOrderOutbox().filter(x => String(x.userId || '') === userId).length;
     showToast(remaining === 0 ? `未確定の発注${completed}件を確認しました` : `確認完了: 登録済み${completed}件・未確定${remaining}件`, remaining ? 'error' : 'success');
@@ -5253,6 +5258,9 @@ async function saveOrderToGAS(outputType) {
   const recovering = orderRequestId && _readOrderOutbox().some(row => row.requestId === orderRequestId);
   if (DATA_BACKEND === 'db' && !recovering) await confirmOrderSupplyBeforeSave();
   const entry = _newOrderOutboxEntry(outputType);
+  // 通信中に開き直しても、カートと端末の控えを同じ送信IDで結び直す。
+  currentOrder.outputType = entry.params.outputType;
+  saveOrderMeta();
   try {
     return await _processOrderEntry(entry, entry.status === 'READY');
   } catch(e) {
@@ -5398,73 +5406,176 @@ function _showOrderTextCopyResult(text, copied) {
   copy.focus();
 }
 
-// 発注用ファイルを出す前に、GASの保存が確定したことを明示する。
-// 保存が不明・失敗のときは、ファイルを出さない。この順序を守ることが二重発注防止の前提。
-function _setOrderSaveStatus(state, detail = '', outputType = '') {
-  const el = document.getElementById('save-status');
-  if (!el) return;
-  if (state === 'saving') {
-    el.style.display = 'block';
-    el.style.color = 'var(--text-light)';
-    el.textContent = '⏳ 発注履歴に登録中...';
-  } else if (state === 'done') {
-    el.style.display = 'block';
-    el.style.color = 'var(--text-light)';
-    el.textContent = `✅ 発注履歴に登録しました${detail ? '（発注No: ' + detail + '）' : ''}`;
-  } else if (state === 'failed') {
-    el.style.display = 'block';
-    el.style.color = 'var(--danger)';
-    el.innerHTML = '⚠️ 発注履歴の保存を確認できません。ファイルは出力していません。'
-      + '<br>通信が回復してから、同じ内容のまま確認をやり直してください。'
-      + `<button class="btn btn-outline btn-sm" style="margin-top:6px" ${orderAction('retryOrderSave', outputType)}>🔄 保存確認をやり直す</button>`;
-  } else if (state === 'blocked') {
-    // 確認待ち・端末側の制限は、通信回復待ちや保存再試行へ誘導しない。
-    el.style.display = 'block';
-    el.style.color = 'var(--danger)';
-    el.textContent = '⚠️ ファイルは出力していません。' + detail;
-  } else if (state === 'inactive') {
-    // H4: 保存は成立しているが失効済み。「保存確認をやり直す」ボタンは出さない
-    el.style.display = 'block';
-    el.style.color = 'var(--danger)';
-    el.textContent = 'この発注はすでに修正（または削除）されています。ファイルは出力していません。履歴を確認してください';
-  } else {
-    el.style.display = 'none';
-    el.innerHTML = '';
+// 発注用ファイルを出す前に履歴保存を確認し、二つの結果をカートに表示する。
+let cartOutputFeedback = {};
+let cartOutputBusy = false;
+
+function currentCartOrderEntry() {
+  if (!orderRequestId || !currentUser) return null;
+  return _readOrderOutbox().find(entry =>
+    entry.requestId === orderRequestId && String(entry.userId || '') === String(currentUser.user_id || '')) || null;
+}
+
+function renderCartOutputStatus() {
+  const status = document.getElementById('save-status');
+  if (!status) return;
+  const { phase, format, allowResume } = cartOutputFeedback;
+  let note = cartOutputFeedback.note || '';
+  let entry = null;
+  try { if (!savedOrderNo && !savedOrderInactive) entry = currentCartOrderEntry(); }
+  catch(e) { note = _gasErrorMessage(e); }
+  const inactive = (savedOrderInactive && savedOrderInactive.requestId === orderRequestId) ||
+    (savedOrderNo && _isOrderKnownInactive(savedOrderNo));
+  const orderNo = (inactive && savedOrderInactive?.orderNo) || savedOrderNo;
+  const duplicate = entry?.status === 'DUPLICATE_REVIEW';
+  const rejected = entry?.status === 'ERROR';
+  const conflict = entry?.status === 'CONFLICT';
+  const stale = entry && (entry.status === 'STALE' || Date.now() - entry.createdAt > ORDER_OUTBOX_AUTO_RECOVER_MS);
+  const pending = !inactive && !orderNo && !!entry && !duplicate && !rejected && !conflict;
+  const checking = phase === 'checking' || (pending && _orderOutboxInFlight.has(entry.requestId));
+  const done = phase === 'done';
+  const webRecord = (format || entry?.params.outputType || currentOrder.outputType) === 'Web記録';
+  let history = '未保存';
+  let file = webRecord ? '対象外（発注記録のみ）' : '未出力';
+  if (phase === 'saving') history = '保存・確認中…';
+  else if (checking) history = '保存結果を確認中…';
+  else if (inactive) history = '修正または削除済み';
+  else if (orderNo) history = '保存済み';
+  else if (duplicate) history = '追加発注の確認待ち';
+  else if (rejected) history = '保存できませんでした';
+  else if (conflict || (orderRequestId && !entry)) history = '要確認';
+  else if (pending) history = allowResume ? '保存の完了を確認できませんでした' : '保存結果が未確定';
+
+  if (done && !webRecord) file = `${format}のダウンロードを開始しました`;
+  if (phase === 'outputting' && !webRecord) file = `${format}を作成中…`;
+  if (phase === 'output-failed') file = '出力できませんでした';
+  if (inactive) note = '発注履歴で状態を確認してください。';
+  else if (conflict) note = '同じ送信IDの発注を特定できません。管理者に確認してください。';
+  else if (stale && !orderNo) note = '保存結果を照会できます。保存の再開が必要な場合は管理者に確認してください。';
+  else if (pending && !checking && !note) note = 'この発注の保存結果を、同じ送信IDで確認できます。';
+  else if (duplicate && !note) note = '出力ボタンから追加発注の確認を開けます。';
+  else if (rejected && !note) note = entry.detail || '発注履歴で状態を確認してください。';
+  else if (!orderNo && orderRequestId && !entry && !note) note = '端末の控えを確認できません。発注履歴または管理者に確認してください。';
+
+  const markup = `<dl>
+      <div><dt>発注先</dt><dd>${escHtml(currentOrder.supplierName || currentOrder.supplierCode)}</dd></div>
+      <div><dt>発注No</dt><dd>${escHtml(orderNo || (pending ? '確認待ち' : '未発行'))}</dd></div>
+      <div><dt>履歴保存</dt><dd>${escHtml(history)}</dd></div>
+      <div><dt>ファイル出力</dt><dd>${escHtml(file)}</dd></div>
+    </dl>${note ? `<p class="cart-output-note">${escHtml(note)}</p>` : ''}`;
+  if (status.innerHTML !== markup) status.innerHTML = markup;
+  document.getElementById('cart-output-status').dataset.result = done ? 'done' : '';
+  const checkButton = document.getElementById('btn-order-check');
+  checkButton.hidden = !pending;
+  checkButton.disabled = cartOutputBusy || checking;
+  checkButton.textContent = checking ? '保存結果を確認中…' : 'この発注の保存結果を確認';
+
+  const locked = inactive || conflict || (orderRequestId && !orderNo && !entry) ||
+    (pending && (stale || checking || !allowResume));
+  document.getElementById('output-btns').style.display = done || (locked && (!cartOutputBusy || phase === 'checking')) ? 'none' : 'block';
+  const next = document.getElementById('new-order-wrap');
+  next.style.display = done || (!cartOutputBusy && (orderNo || inactive || locked || rejected)) ? 'block' : 'none';
+  next.firstElementChild.hidden = !done || !!inactive;
+  const cartLocked = !!(orderRequestId || orderNo || cartOutputBusy);
+  document.getElementById('btn-confirm-edit').hidden = cartLocked;
+  const dateInput = document.getElementById('confirm-date-edit');
+  if (dateInput) dateInput.disabled = cartLocked;
+}
+
+async function runCartOutput(button, output, format) {
+  if (cartOutputBusy) return;
+  cartOutputBusy = true;
+  const label = button.textContent;
+  const buttons = document.querySelectorAll('#output-btns button');
+  buttons.forEach(el => { el.disabled = true; });
+  button.textContent = format === 'Web記録' ? '発注記録を保存・確認中…' : `${format}の出力処理中…`;
+  cartOutputFeedback = { format, phase: 'preparing', allowResume: cartOutputFeedback.allowResume };
+  try {
+    renderCartOutputStatus();
+    await output();
+  } finally {
+    if (cartOutputFeedback.phase === 'outputting') {
+      cartOutputFeedback.phase = 'output-failed';
+      cartOutputFeedback.note = '履歴の保存を確認しました。出力ボタンからファイルを作り直せます。';
+    }
+    cartOutputBusy = false;
+    button.textContent = label;
+    buttons.forEach(el => { el.disabled = false; });
+    renderCartOutputStatus();
+    if (currentScreen === 'order' && document.getElementById('step-confirm').style.display === 'block') {
+      document.getElementById('cart-output-status').scrollIntoView({ block: 'nearest' });
+    }
   }
 }
 
 async function _saveBeforeExternalOutput(outputType) {
-  _setOrderSaveStatus('saving');
+  cartOutputFeedback = { ...cartOutputFeedback, format: outputType, phase: 'saving' };
+  renderCartOutputStatus();
   try {
     const orderNo = await saveOrderToGAS(outputType);
     // H4: 保存の待ち時間の間に失効を知った場合の再確認（番号が返った後にもう一度確かめる）
     if (DATA_BACKEND === 'db' && _isOrderKnownInactive(orderNo)) {
       throw new OrderNoLongerActiveError(orderNo, 'unknown');
     }
-    _setOrderSaveStatus('done', orderNo);
+    cartOutputFeedback.phase = 'outputting';
+    renderCartOutputStatus();
     return orderNo;
   } catch(e) {
-    if (e && e.code === 'ORDER_NO_LONGER_ACTIVE') _setOrderSaveStatus('inactive', '', outputType);
-    else if (e && (['ORDER_OUTBOX_LIMIT', 'ORDER_OUTBOX_UNREADABLE', 'DUPLICATE_ORDER_REVIEW_REQUIRED', 'ORDER_SUPPLY_UNAVAILABLE', 'ORDER_SUPPLY_CHANGED', 'ORDER_SUPPLY_CANCELLED'].includes(e.code) ||
-      ['QuotaExceededError', 'SecurityError'].includes(e.name))) _setOrderSaveStatus('blocked', _gasErrorMessage(e), outputType);
-    else _setOrderSaveStatus('failed', '', outputType);
+    const note = _isTerminalOrderError(e?.code) && e.code !== 'DUPLICATE_ORDER_REVIEW_REQUIRED'
+      ? e.message : _gasErrorMessage(e);
+    cartOutputFeedback = { format: outputType, note };
+    renderCartOutputStatus();
     throw e;
   }
 }
 
-function retryOrderSave(outputType) {
-  return _saveBeforeExternalOutput(outputType || '発注').then(
-    orderNo => showToast(`発注履歴を確認しました（発注No: ${orderNo}）`, 'success'),
-    e => showToast('保存確認を完了できませんでした: ' + _gasErrorMessage(e), 'error')
-  );
+async function retryOrderSave() {
+  if (cartOutputBusy || savedOrderNo) return;
+  let entry;
+  try { entry = currentCartOrderEntry(); }
+  catch(e) { renderCartOutputStatus(); return; }
+  if (!entry || ['CONFLICT', 'DUPLICATE_REVIEW', 'ERROR'].includes(entry.status) ||
+      _orderOutboxInFlight.has(entry.requestId)) return;
+  cartOutputBusy = true;
+  cartOutputFeedback = { phase: 'checking', format: entry.params.outputType };
+  renderCartOutputStatus();
+  try {
+    // カートからの「確認」はこのIDの照会だけ。保存再開・ファイル出力は出力ボタンに任せる。
+    const check = await _checkOrderEntry(entry);
+    if (orderRequestId !== entry.requestId) return;
+    if (check?.state === 'COMPLETE') {
+      _completeOrderEntry(entry, _confirmedOrderNoFromCheck(entry, check), check);
+      if (entry.params.outputType === 'Web記録') _finishExternalOutput();
+      else cartOutputFeedback.note = '履歴の保存を確認しました。必要なファイルを出力できます。';
+    } else if (check?.state === 'CONFLICT') {
+      _markOrderEntry(entry, 'CONFLICT', 'requestId conflict');
+    } else if (check && ['PARTIAL', 'NOT_FOUND_NOW'].includes(check.state)) {
+      cartOutputFeedback.allowResume = true;
+      cartOutputFeedback.note = '出力ボタンから、同じ送信IDのまま保存と出力を続けられます。';
+    } else {
+      cartOutputFeedback.note = '保存結果を取得できませんでした。もう一度確認してください。';
+    }
+  } catch(e) {
+    if (orderRequestId === entry.requestId) {
+      cartOutputFeedback.note = e?.code === 'SAVE_ACK_INVALID' ? e.message
+        : '保存結果を取得できませんでした。通信が回復してから、もう一度確認してください。';
+    }
+  } finally {
+    cartOutputBusy = false;
+    if (cartOutputFeedback.phase === 'checking') cartOutputFeedback.phase = '';
+    renderCartOutputStatus();
+  }
 }
 
 function _finishExternalOutput() {
   // ファイルを実際に作成した後だけ、作成中カートを完了扱いにする。
   // 保存確認の途中では消さないため、通信不安定時でも同じ内容を再確認・再出力できる。
-  sessionStorage.removeItem(SS_CART);
-  sessionStorage.removeItem(SS_ORDER);
-  showCompleteState();
+  cartOutputFeedback = { phase: 'done', format: cartOutputFeedback.format };
+  renderCartOutputStatus();
+  try {
+    sessionStorage.removeItem(SS_CART);
+    sessionStorage.removeItem(SS_ORDER);
+  } catch(e) { console.warn('[order output] completed cart could not be cleared:', e); }
 }
 
 // テキスト出力（LINE等のメッセージ用）
@@ -6123,12 +6234,6 @@ async function outputPDF() {
     document.getElementById('pdf-wrap').style.left = '-9999px';
     showToast('PDFエラー: ' + e.message, 'error');
   } finally { hideLoading(); }
-}
-
-function showCompleteState() {
-  document.getElementById('complete-banner').style.display = 'block';
-  document.getElementById('output-btns').style.display    = 'none';
-  document.getElementById('new-order-wrap').style.display  = 'block';
 }
 
 /* ===================================================
@@ -10971,7 +11076,6 @@ function orderChangeAction(action, ...args) {
 
 // 呼出先は固定の許可リスト。属性値からevalやwindow[name]で関数を実行しない。
 const ORDER_ACTION_HANDLERS = Object.freeze({
-  retryOrderSave: a => retryOrderSave(a[0]),
   toggleHistoryDetail: (a, el) => toggleHistoryDetail(el, a[0]),
   reOutputCSV: a => reOutputCSV(a[0]),
   reOutputPDF: a => reOutputPDF(a[0]),
