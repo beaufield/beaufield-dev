@@ -9,7 +9,7 @@
 //     EXPORT_API_KEY  : 月次CSV自動出力（exportShippingCsv）用のAPIキー（ローカルスクリプトと共有）
 // ============================================================
 
-var VERSION = 'v2.8.0';
+const VERSION = 'v2.9.0';
 var APP_NAME = 'serial-apps';
 
 var SHEET_ID       = PropertiesService.getScriptProperties().getProperty('SHEET_ID')       || '';
@@ -327,18 +327,21 @@ function registerReturn(params) {
     var sh        = SpreadsheetApp.openById(SHEET_ID).getSheetByName(SH_SHIPPING);
     var data      = sh.getDataRange().getValues();
     var newStatus = (params.kind === '取消') ? '取消' : '返品済';
-    var serialSet = {};
-    serials.forEach(function(s) { serialSet[s] = true; });
+    // 同じシリアルの過去履歴があっても、結果は依頼したシリアルごとに返す。
+    var resultBySerial = new Map();
+    serials.forEach(function(serial) { resultBySerial.set(String(serial), 'notFound'); });
 
     var updated = 0, skipped = 0, skippedSerials = [];
 
     for (var i = 1; i < data.length; i++) {
       var row = data[i];
       if (String(row[COL.PROD_CODE]) !== String(params.productCode)) continue;
-      if (!serialSet[String(row[COL.SERIAL])]) continue;
+      var serial = String(row[COL.SERIAL]);
+      if (!resultBySerial.has(serial)) continue;
       if (row[COL.STATUS] !== '出荷中') {
         skipped++;
-        skippedSerials.push(String(row[COL.SERIAL]));
+        skippedSerials.push(serial);
+        if (resultBySerial.get(serial) === 'notFound') resultBySerial.set(serial, 'skipped');
         continue;
       }
       // メモリ上で更新し、変更行のG〜J列だけを1回のsetValuesで書き戻す（3回→1回）
@@ -348,9 +351,15 @@ function registerReturn(params) {
       // G(STATUS)〜J(REASON)の4列を一括書き込み（間のI列CANCEL_DATEは元の値のまま維持）
       sh.getRange(i + 1, COL.STATUS + 1, 1, 4).setValues([row.slice(COL.STATUS, COL.STATUS + 4)]);
       updated++;
+      resultBySerial.set(serial, 'updated');
     }
 
-    return { success: true, updated: updated, skipped: skipped, skippedSerials: skippedSerials };
+    // 書き込みを確定してから応答し、同じ商品・シリアルの再送に備える。
+    if (updated > 0) SpreadsheetApp.flush();
+    var serialResults = Array.from(resultBySerial, function(entry) {
+      return { serial: entry[0], status: entry[1] };
+    });
+    return { success: true, updated: updated, skipped: skipped, skippedSerials: skippedSerials, serialResults: serialResults };
   } catch (e) {
     Logger.log('registerReturn error: ' + e);
     return { success: false, message: '返品・取消登録に失敗しました' };
