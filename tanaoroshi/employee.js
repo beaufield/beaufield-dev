@@ -1272,7 +1272,7 @@ SCREENS.close = () => {
   if (
     pending.length ||
     unresolved ||
-    S.rejected.some((o) => o.sessionId === sid())
+    myRejected().some((o) => o.sessionId === sid())
   ) {
     const b = $("bottomInner").querySelector('[data-act="doClose"]');
     if (b) b.disabled = true;
@@ -1422,7 +1422,7 @@ Object.assign(ACT, {
         EMP.draft = draft;
         if (!(await saveTally())) return;
       }
-      if (!(await ensureFlushed(10000, applies)) || S.rejected.some(applies))
+      if (!(await ensureFlushed(10000, applies)) || myRejected().some(applies))
         return toast("この棚の送信が完了していません。上の送信状況を確認し、もう一度「担当を外す」を押してください。", "error");
       if (!sameAssignment()) return toast("担当が変わりました。棚の一覧を確認してください。", "error");
       const result = await employeeAction("release", {place: d.place, assignmentEpoch: epoch});
@@ -1444,7 +1444,7 @@ Object.assign(ACT, {
       return toast("連続スキャンの下書きを先に保存してください", "error");
     if (
       !(await ensureFlushed(10000)) ||
-      S.rejected.some((o) => o.sessionId === sid())
+      myRejected().some((o) => o.sessionId === sid())
     )
       return toast("未送信・送れなかった記録を確認してください", "error");
     if (

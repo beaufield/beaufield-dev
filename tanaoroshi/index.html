@@ -32,6 +32,7 @@
   .band.warn { background: #FFF4D6; color: #7A5200; }
   .band.err { background: #FFE5E3; color: #B3261E; }
   .band button { margin-left: 8px; background: none; border: 0; text-decoration: underline; color: inherit; font-weight: 700; }
+  .band .band-note { margin-top: 4px; font-size: 13px; font-weight: 500; }
 
   main { padding: 12px 12px 120px; max-width: 760px; margin: 0 auto; }
   .ver { text-align: center; color: var(--text-light); font-size: 12px; padding: 4px 0 96px; }
@@ -274,7 +275,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.12.0';
+const APP_VERSION = 'v0.13.0';
 const DISCONTINUE_REQUEST = '廃番変更依頼';
 const requestsDiscontinue = e => e.kind === 'item' && e.qty === 0 && (e.memo || '').split('\n').includes(DISCONTINUE_REQUEST);
 const C = window.StCore;
@@ -392,9 +393,26 @@ function loadPref() { try { Object.assign(S.pref, JSON.parse(localStorage.getIte
 const isAdmin = () => S.me && S.me.role === 'admin';
 const sid = () => (S.session ? S.session.sessionId : null);
 // 未送信（この棚卸し分）。完了・確定の前に0であることを確かめる
-const sessionOps = () => S.ops.filter(o => o.sessionId === sid());
+// 1台を複数人で使うと、端末の送信待ちに別の人の記録が残る。送信・表示・提出の判定は自分の分だけで行い、
+// 別の人の分はその人がこの端末で開いたときに送る（他人の通行証では送れないため）。
+const opUser = o => o.userId || (o.entry && o.entry.userId) || '';
+const mine = o => !!S.me && opUser(o) === S.me.userId;
+const myOps = () => S.ops.filter(mine);
+const othersOps = () => S.ops.filter(o => !mine(o));
+const myRejected = () => S.rejected.filter(mine);
+const sessionOps = () => S.ops.filter(o => o.sessionId === sid() && mine(o));
 // 表示に重ねる操作 = 送信済み・反映待ち → 未送信 の順（保存順）
-const viewOps = () => S.sent.concat(S.ops).filter(o => o.sessionId === sid());
+const viewOps = () => S.sent.concat(S.ops).filter(o => o.sessionId === sid() && mine(o));
+// 別の人の未送信を「名前: 件数」にまとめる
+function othersPending() {
+  const by = new Map();
+  for (const o of othersOps()) {
+    const id = opUser(o);
+    const cur = by.get(id) || { name: o.userName || S.users[id] || id || '不明', n: 0 };
+    cur.n++; by.set(id, cur);
+  }
+  return [...by.values()];
+}
 
 // 確認ダイアログ。buttons: [{key,label,cls}]。input があれば {key, value} を返す
 function ask(title, message, buttons, input) {
@@ -666,7 +684,7 @@ async function onSessionEnded() {
    記録の保存と送信（§9）
 ============================================================ */
 async function addOp(op, keepInput = false) {
-  op.k = opKey(); op.createdAt = Date.now(); op.userId = S.me.userId;
+  op.k = opKey(); op.createdAt = Date.now(); op.userId = S.me.userId; op.userName = S.me.name;
   try { await idb('outbox', 'readwrite', s => s.put(op)); }
   catch (e) {
     await ask('保存できませんでした', keepInput ? '入力した数量は画面に残っています。閉じて数量を確認し、もう一度保存してください。' : '端末に記録を保存できませんでした。この記録は保存されていません。\n画面を開き直してから、もう一度入力してください。', [{ key: 'ok', label: '閉じる', cls: 'dark' }]);
@@ -712,12 +730,12 @@ async function flush() {
   S.flushing = true; clearTimeout(S.retryTimer);
   let sent = false;
   try {
-    while (S.ops.length) {
-      const first = S.ops[0];
-      if ((first.userId || (first.entry && first.entry.userId)) !== S.me.userId) throw new AuthError('OTHER_USER_PENDING');
+    // 自分の記録だけを保存順に送る。別の人の記録は残したまま追い越す（担当・場所が別なので順序に依存しない）。
+    for (let own = myOps(); own.length; own = myOps()) {
+      const first = own[0];
       if (first.type === 'put') {
         const batch = [];
-        for (const op of S.ops) { if (op.type !== 'put' || op.sessionId !== first.sessionId || (op.userId || op.entry.userId) !== S.me.userId || batch.length >= 50) break; batch.push(op); }
+        for (const op of own) { if (op.type !== 'put' || op.sessionId !== first.sessionId || batch.length >= 50) break; batch.push(op); }
         const t0 = Date.now();
         const r = await rpc('st_put_entries', { sessionId: first.sessionId, entries: batch.map(o => wire(o.entry)) });
         if (!r.success) {
@@ -752,7 +770,7 @@ async function flush() {
   } catch (e) {
     if (e instanceof AuthError) { showAuthProblem(); }
     else {
-      metric('sync_fail', 1, { pending: S.ops.length });
+      metric('sync_fail', 1, { pending: myOps().length });
       S.failCount++; if (!S.firstFailAt) S.firstFailAt = Date.now();
       const wait = [2000, 5000, 10000, 30000][Math.min(S.failCount - 1, 3)];
       S.retryTimer = setTimeout(flush, wait);
@@ -782,18 +800,26 @@ const cur = () => S.stack[S.stack.length - 1] || { name: 'home', params: {} };
 function renderBand() {
   renderSaveReceipt();
   const b = $('band');
-  const n = S.ops.length;
-  const rej = S.rejected.length;
+  const n = myOps().length;
+  const rej = myRejected().length;
+  const others = othersPending();
+  const othersText = others.length
+    ? `この端末に ${others.map(x => `${x.name}さんの未送信 ${x.n} 件`).join('、')}があります。本人がこの端末で棚卸しを開くと送信されます。`
+    : '';
+  const note = othersText ? `<div class="band-note">${esc(othersText)}</div>` : '';
   if (rej) {
     b.className = 'band err';
-    b.innerHTML = `送れなかった記録が ${rej} 件あります<button type="button" id="bandRej">内容を見る</button>`;
+    b.innerHTML = `送れなかった記録が ${rej} 件あります<button type="button" id="bandRej">内容を見る</button>${note}`;
     $('bandRej').onclick = showRejected;
   } else if (S.offline || (n && S.firstFailAt && Date.now() - S.firstFailAt > 30000)) {
     b.className = 'band err';
-    b.textContent = `通信できません。入力は端末に保存されています（未送信 ${n} 件）`;
+    b.innerHTML = esc(`通信できません。入力は端末に保存されています（未送信 ${n} 件）`) + note;
   } else if (n) {
     b.className = 'band warn';
-    b.textContent = `未送信 ${n} 件（送信中）`;
+    b.innerHTML = esc(`未送信 ${n} 件（送信中）`) + note;
+  } else if (othersText) {
+    b.className = 'band warn';
+    b.textContent = othersText;
   } else { b.className = 'band hidden'; b.textContent = ''; }
 }
 function setChrome(title, bottomHtml) {
@@ -1145,10 +1171,13 @@ SCREENS.close = () => {
     { ok: !!S.session.stockCheckedAt, text: 'ストックの確認を終えている', sub: '' },
     { ok: sessionOps().length === 0, text: 'この端末に未送信が無い', sub: sessionOps().length ? `未送信 ${sessionOps().length} 件` : '' },
   ];
+  // 同じ端末を使った別の人の未送信は、その人がこの端末で開くまで送れない。確定前に本人へ確認する。
+  const others = othersPending();
   const lastAt = [...S.server.values()].reduce((a, e) => (e.clientAt > a ? e.clientAt : a), '');
   const allOk = checks.every(c => c.ok);
   $('main').innerHTML = `<div class="list">${checks.map(c => `<div class="row"><div class="main"><div class="name">${c.ok ? '✅' : '⬜'} ${esc(c.text)}</div>${c.sub ? `<div class="sub">${esc(c.sub)}</div>` : ''}</div></div>`).join('')}</div>
     <div class="card muted">最後の入力: ${esc(C.fmtJst(lastAt) || 'なし')}（他の端末の未送信が無いか、念のため確かめてください）</div>
+    ${others.length ? `<div class="card"><b>この端末に別の人の未送信があります</b><p>${esc(others.map(x => `${x.name}さん ${x.n} 件`).join('、'))}。本人がこの端末で棚卸しを開くと送信されます。確定後に届いた記録は数量に入りません。</p></div>` : ''}
     <div class="card">対象 ${num(t.total)} 品。確定すると、記録の追加・取消はできなくなります（管理者は「確定を取り消す」で戻せます）。</div>`;
   setChrome('確定', `<button class="btn pri" data-act="doClose" ${allOk ? '' : 'disabled'}>確定する</button>`);
 };
@@ -1631,7 +1660,7 @@ function printList() {
 }
 function showRejected() {
   openSheet(`<div class="q-name">送れなかった記録</div><p class="muted">サーバーが受け取らなかった記録です。内容を確かめ、必要なら入力し直してください。</p>
-    <div class="list">${S.rejected.map(o => {
+    <div class="list">${myRejected().map(o => {
       const e = o.entry; const it = e && e.code && S.index ? S.index.byCode.get(e.code) : null;
       return `<div class="row"><div class="main"><div class="name">${o.type === 'void' ? '取消の操作' : esc(it ? it.name : (e ? (e.code || e.janRaw) : ''))}</div>
         <div class="sub">${esc(errText(o.error))}${e ? '・' + esc(C.placeLabel(C.location(e.place,e.tier))) + '・' + num(e.qty) : ''}</div></div></div>`;
@@ -1639,7 +1668,9 @@ function showRejected() {
     <button class="btn pri" type="button" id="rejOk">確認した（一覧から消す）</button><button class="btn sec" type="button" id="rejClose">閉じる</button>`);
   $('rejClose').onclick = closeSheet;
   $('rejOk').onclick = async () => {
-    try { await idb('rejected', 'readwrite', s => s.clear()); S.rejected = []; } catch (e) {}
+    // 自分の分だけ消す。同じ端末を使った別の人の記録は、その人が確認するまで残す。
+    const own = myRejected();
+    try { await idb('rejected', 'readwrite', s => { own.forEach(o => s.delete(o.k)); return null; }); S.rejected = S.rejected.filter(o => !own.includes(o)); } catch (e) {}
     closeSheet(); renderBand();
   };
 }
@@ -1852,9 +1883,9 @@ document.addEventListener('visibilitychange', () => {
   else sendMetrics();
 });
 window.addEventListener('online', () => flush());
-window.addEventListener('beforeunload', e => { if (S.ops.length) { e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('beforeunload', e => { if (myOps().length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
-<script src="employee.js?rev=36924d1d0980"></script>
+<script src="employee.js?rev=85a3f3bf24ba"></script>
 <script>boot();</script>
 </body>
 </html>
