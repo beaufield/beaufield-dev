@@ -2,7 +2,7 @@
 // ビューフィールド 貸出管理アプリ — バックエンド
 // ============================================================
 
-const VERSION  = 'v1.15.0';
+const VERSION  = 'v1.16.0';
 const SHEET_ID      = PropertiesService.getScriptProperties().getProperty('SHEET_ID');
 const AUTH_SHEET_ID = PropertiesService.getScriptProperties().getProperty('AUTH_SHEET_ID');
 // SHEET_ID / AUTH_SHEET_ID / LINEWORKS_WEBHOOK はスクリプトプロパティで管理
@@ -103,7 +103,7 @@ function doPost(e) {
       // 印刷済みで未使用のラベルにだけ紐付ける。既存商品の編集・廃棄・ラベル発行は管理者のまま。
       const adminActions = [
         'saveDevice', 'saveSalesRep', 'deleteSalesRep',
-        'saveMaker', 'deleteMaker', 'issueLabel',
+        'saveMaker', 'deleteMaker', 'issueLabel', 'getLabelIssuance',
         'updatePrintStatus', 'assignLabel'
       ];
       const role = String(auth.role || '').toLowerCase();
@@ -121,7 +121,7 @@ function doPost(e) {
 
     let result;
     if      (action === 'saveDevice')          result = saveDevice(data);
-    else if (action === 'getAllData')          result = getAllData();
+    else if (action === 'getAllData')          result = getAllData(canAdmin);
     else if (action === 'saveLoan')            result = saveLoan(data);
     else if (action === 'registerDevice')      result = registerDevice(data);
     else if (action === 'saveLoanTransaction') result = saveLoanTransaction(data, auth);
@@ -131,6 +131,7 @@ function doPost(e) {
     else if (action === 'saveMaker')           result = canAdmin ? saveMaker(data) : addMakerIfMissing_(data);
     else if (action === 'deleteMaker')         result = deleteMaker(data.id);
     else if (action === 'issueLabel')          result = issueLabel(data);
+    else if (action === 'getLabelIssuance')    result = getLabelIssuance(data);
     else if (action === 'updatePrintStatus')   result = updatePrintStatus(data);
     else if (action === 'assignLabel')         result = assignLabel(data);
     else if (action === 'extendDueDate')       result = extendDueDate(data, auth);
@@ -150,22 +151,30 @@ function doGet(e) {
 }
 
 // ─── 全データ取得（起動時に呼ばれる） ────────────────────────
-function getAllData() {
+function getAllData(canAdmin) {
   // 照会で確定済みの履歴を返したときは、機器もその書き込み以降の状態を読む。
   const loans    = getSheet('LoanLog');
   const devices  = getSheet('DeviceMaster');
   const reps     = getSheet('SalesRep');
   const makers   = getSheet('MakerMaster');
-  const labels   = getSheet('LabelPool');   // ← LabelPool追加
-  return { devices, loans, salesReps: reps, makers, labels };
+  const labels   = getSheet('LabelPool');
+  const lastIssued = canAdmin ? labels.reduce((latest, label) => {
+    if (!label.issueRequestId || labelNumber_(label.labelId) <= labelNumber_(latest?.labelId)) return latest;
+    return label;
+  }, null) : null;
+  const lastLabelIssue = lastIssued ? labelIssueSummary_(labels.filter(l => l.issueRequestId === lastIssued.issueRequestId)) : null;
+  labels.forEach(label => { delete label.issueRequestId; });
+  return { devices, loans, salesReps: reps, makers, labels, lastLabelIssue };
 }
 
 // ─── 汎用シート取得（ヘッダー付き配列をオブジェクト配列に変換） ─
 // ヘッダー名はトリムして使用（余分なスペースによるキー不一致を防止）
 // Date オブジェクトは YYYY-MM-DD 文字列に変換（日本時間基準）
 function getSheet(name) {
-  const sheet = ss.getSheetByName(name);
-  const data = sheet.getDataRange().getValues();
+  return sheetRecords_(ss.getSheetByName(name).getDataRange().getValues());
+}
+
+function sheetRecords_(data) {
   if (data.length <= 1) return [];
   const headers = data[0].map(h => String(h).trim());
   return data.slice(1).map(row => {
@@ -656,77 +665,161 @@ function deleteMaker(id) {
 // ─── LabelPool（ラベル管理）────────────────────────────────
 // ============================================================
 
-// ラベル発行
-// data: { count: 発行枚数（数値） }
-// LabelPoolシートに新しいラベルを「未印刷」ステータスで追加する
-// labelIdは既存の最大番号から連番で採番する（形式: BF-00001）
-function issueLabel(data) {
-  const sheet = ss.getSheetByName('LabelPool');
-  const count = parseInt(data.count, 10) || 50;
-  const today = new Date().toISOString().split('T')[0];
+const LABEL_POOL_FIELDS_ = ['id', 'labelId', 'status', 'issuedAt', 'printedAt', 'assignedAt', 'deviceId'];
+const LABEL_ISSUE_MAX_ = 200;
 
-  // 既存ラベルの最大番号を取得して連番の開始値を決める
-  const existing = sheet.getDataRange().getValues();
-  let maxNum = 0;
-  if (existing.length > 1) {
-    for (let i = 1; i < existing.length; i++) {
-      // labelIdはB列（index 1）を想定
-      const labelId = existing[i][1] || '';
-      const match = String(labelId).match(/BF-(\d+)/);
-      if (match) {
-        const num = parseInt(match[1], 10);
-        if (num > maxNum) maxNum = num;
-      }
-    }
-  }
-
-  // ヘッダー確認（シートが空の場合はヘッダーを追加）
-  const headers = ['id', 'labelId', 'status', 'issuedAt', 'printedAt', 'assignedAt', 'deviceId'];
-  if (existing.length === 0) {
-    sheet.appendRow(headers);
-  }
-
-  // 新規ラベル行を追加
-  const newRows = [];
-  for (let i = 0; i < count; i++) {
-    const num = maxNum + i + 1;
-    const labelId = 'BF-' + String(num).padStart(5, '0');
-    const id = Date.now() + i; // 一意なID
-    newRows.push([id, labelId, '未印刷', today, '', '', '']);
-  }
-
-  // まとめて書き込み（1行ずつより高速）
-  if (newRows.length > 0) {
-    sheet.getRange(sheet.getLastRow() + 1, 1, newRows.length, headers.length).setValues(newRows);
-  }
-
-  return { success: true, issued: count, startLabelId: 'BF-' + String(maxNum + 1).padStart(5, '0') };
+function labelNumber_(labelId) {
+  const match = /^BF-(\d+)$/.exec(String(labelId || '').trim().toUpperCase());
+  return match ? Number(match[1]) : 0;
 }
 
-// 印刷済みにする
-// data: { labelIds: ['BF-00001', 'BF-00002', ...] }
-// 対象ラベルのstatusを「未印刷」→「印刷済」に更新し、printedAtに本日日付を記録する
-function updatePrintStatus(data) {
-  const sheet = ss.getSheetByName('LabelPool');
-  const rows = sheet.getDataRange().getValues();
-  const headers = rows[0];
-  const labelIdCol = headers.indexOf('labelId');
-  const statusCol  = headers.indexOf('status');
-  const printedCol = headers.indexOf('printedAt');
+function labelIssueSummary_(labels) {
+  const ordered = labels.slice().sort((a, b) => labelNumber_(a.labelId) - labelNumber_(b.labelId));
+  return {
+    issued: ordered.length,
+    startLabelId: ordered[0].labelId,
+    endLabelId: ordered[ordered.length - 1].labelId,
+    issuedAt: ordered[0].issuedAt
+  };
+}
 
-  const targetIds = new Set(data.labelIds || []);
-  const today = new Date().toISOString().split('T')[0];
-  let updatedCount = 0;
+function validLabelIssue_(data) {
+  return data && typeof data.requestId === 'string' && /^[A-Za-z0-9-]{8,100}$/.test(data.requestId) &&
+    Number.isInteger(data.count) && data.count >= 1 && data.count <= LABEL_ISSUE_MAX_;
+}
 
-  for (let i = 1; i < rows.length; i++) {
-    if (targetIds.has(rows[i][labelIdCol]) && rows[i][statusCol] === '未印刷') {
-      sheet.getRange(i + 1, statusCol + 1).setValue('印刷済');
-      sheet.getRange(i + 1, printedCol + 1).setValue(today);
-      updatedCount++;
+function labelIssueResult_(labels, requestId) {
+  const records = labels.map(label => {
+    const record = {};
+    LABEL_POOL_FIELDS_.forEach(field => { record[field] = label[field]; });
+    return record;
+  });
+  return Object.assign({success: true, found: true, requestId, labels: records}, labelIssueSummary_(records));
+}
+
+function getLabelIssuance(data) {
+  if (!validLabelIssue_(data)) return {success: false, error: 'INVALID_REQUEST'};
+  return findLabelIssuance_(getSheet('LabelPool'), data);
+}
+
+function findLabelIssuance_(records, data) {
+  const labels = records.filter(label => label.issueRequestId === data.requestId);
+  if (!labels.length) return {success: true, found: false};
+  if (labels.length !== data.count) return {success: false, error: 'LABEL_ISSUE_CONFLICT'};
+  return labelIssueResult_(labels, data.requestId);
+}
+
+function issueLabel(data) {
+  if (!data?.requestId) return {success: false, error: 'LABEL_SCREEN_OUTDATED'};
+  if (!validLabelIssue_(data)) return {success: false, error: 'INVALID_REQUEST'};
+  const lock = LockService.getScriptLock();
+  try { lock.waitLock(10000); } catch (e) { return {success: false, error: 'BUSY'}; }
+  try {
+    const sheet = ss.getSheetByName('LabelPool');
+    const rows = sheet.getDataRange().getValues();
+    // 同じ発行IDをロック内で照合し、応答が途切れた場合は確定済みの番号を返す。
+    const previous = findLabelIssuance_(sheetRecords_(rows), data);
+    if (!previous.success || previous.found) return previous;
+
+    const oldHeaders = rows[0].map(h => String(h).trim());
+    const blank = rows.length === 1 && oldHeaders.every(h => !h);
+    if (!blank && !LABEL_POOL_FIELDS_.every(h => oldHeaders.includes(h))) return {success: false, error: 'SCHEMA_MISMATCH'};
+    const headers = blank ? LABEL_POOL_FIELDS_.slice() : oldHeaders.slice();
+    const addIssueColumn = !headers.includes('issueRequestId');
+    if (addIssueColumn) headers.push('issueRequestId');
+    const numberCol = headers.indexOf('labelId');
+    const idCol = headers.indexOf('id');
+    const existing = rows.slice(1);
+    const maxNumber = existing.reduce((max, row) => Math.max(max, labelNumber_(row[numberCol])), 0);
+    if (!Number.isSafeInteger(maxNumber + data.count)) return {success: false, error: 'LABEL_NUMBER_LIMIT'};
+    const usedIds = new Set(existing.map(row => String(row[idCol])));
+    const date = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd');
+    const labels = [];
+    let id = Date.now();
+    for (let i = 1; i <= data.count; i++) {
+      while (usedIds.has(String(id))) id++;
+      labels.push({id: id++, labelId: 'BF-' + String(maxNumber + i).padStart(5, '0'), status: '未印刷',
+        issuedAt: date, printedAt: '', assignedAt: '', deviceId: ''});
     }
-  }
 
-  return { success: true, updated: updatedCount };
+    const sheetId = sheet.getSheetId();
+    const requests = [];
+    // 既存の列はそのまま使い、発行IDの列は初回発行と同じ一括更新で追加する。
+    if (addIssueColumn) {
+      const maxColumns = sheet.getMaxColumns();
+      if (maxColumns < headers.length) {
+        requests.push({appendDimension: {sheetId, dimension: 'COLUMNS', length: headers.length - maxColumns}});
+      }
+      const startColumnIndex = blank ? 0 : oldHeaders.length;
+      requests.push({updateCells: {start: {sheetId, rowIndex: 0, columnIndex: startColumnIndex},
+        rows: [{values: headers.slice(startColumnIndex).map(lendingCell_)}], fields: 'userEnteredValue'}});
+    }
+    requests.push({appendCells: {sheetId, rows: labels.map(label => ({values: headers.map(h =>
+      lendingCell_(h === 'issueRequestId' ? data.requestId : label[h]))})), fields: 'userEnteredValue'}});
+    if (!applyLendingBatch_(requests)) return {success: false, error: 'WRITE_FAILED'};
+    return labelIssueResult_(labels, data.requestId);
+  } finally { lock.releaseLock(); }
+}
+
+// CSVの番号一覧だけを更新する。旧画面の一括印刷済み操作は受け付けない。
+function updatePrintStatus(data) {
+  const ids = data?.csvLabelIds;
+  if (!Array.isArray(ids) || !ids.length) return {success: false, error: 'LABEL_EXPORT_REQUIRED'};
+  const targets = new Set(ids);
+  if (targets.size !== ids.length || ids.some(id => typeof id !== 'string' || !/^BF-\d+$/.test(id))) {
+    return {success: false, error: 'INVALID_REQUEST'};
+  }
+  const lock = LockService.getScriptLock();
+  try { lock.waitLock(10000); } catch (e) { return {success: false, error: 'BUSY'}; }
+  try {
+    const sheet = ss.getSheetByName('LabelPool');
+    const rows = sheet.getDataRange().getValues();
+    const headers = rows[0].map(h => String(h).trim());
+    const labelCol = headers.indexOf('labelId');
+    const statusCol = headers.indexOf('status');
+    const printedCol = headers.indexOf('printedAt');
+    if ([labelCol, statusCol, printedCol].includes(-1)) return {success: false, error: 'SCHEMA_MISMATCH'};
+    const seen = new Set();
+    const labels = [];
+    const changes = [];
+    const date = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd');
+    for (let i = 1; i < rows.length; i++) {
+      const labelId = String(rows[i][labelCol] || '').trim().toUpperCase();
+      if (!targets.has(labelId)) continue;
+      const status = String(rows[i][statusCol] || '').trim();
+      if (seen.has(labelId) || !['未印刷', '印刷済', '割当済'].includes(status)) {
+        return {success: false, error: 'LABEL_PRINT_CONFLICT'};
+      }
+      seen.add(labelId);
+      if (status === '未印刷') {
+        changes.push(i);
+        labels.push({labelId, status: '印刷済', printedAt: date});
+      } else {
+        labels.push({labelId, status});
+      }
+    }
+    if (seen.size !== targets.size) return {success: false, error: 'LABEL_PRINT_CONFLICT'};
+    if (changes.length) {
+      const sheetId = sheet.getSheetId();
+      const groups = [];
+      // 連続した対象行をまとめ、対象外の行・列には触らない。
+      changes.forEach(i => {
+        const last = groups[groups.length - 1];
+        if (!last || last.end !== i) groups.push({start: i, end: i + 1});
+        else last.end++;
+      });
+      const requests = groups.reduce((out, group) => {
+        [[statusCol, '印刷済'], [printedCol, date]].forEach(([columnIndex, value]) => {
+          out.push({updateCells: {start: {sheetId, rowIndex: group.start, columnIndex},
+            rows: Array.from({length: group.end - group.start}, () => ({values: [lendingCell_(value)]})),
+            fields: 'userEnteredValue'}});
+        });
+        return out;
+      }, []);
+      if (!applyLendingBatch_(requests)) return {success: false, error: 'WRITE_FAILED'};
+    }
+    return {success: true, updated: changes.length, alreadyProcessed: labels.length - changes.length, labels};
+  } finally { lock.releaseLock(); }
 }
 
 // ラベル割当済みにする
