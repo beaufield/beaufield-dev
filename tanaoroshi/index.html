@@ -256,7 +256,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.7.0';
+const APP_VERSION = 'v0.8.0';
 const DISCONTINUE_REQUEST = '廃番変更依頼';
 const requestsDiscontinue = e => e.kind === 'item' && e.qty === 0 && (e.memo || '').split('\n').includes(DISCONTINUE_REQUEST);
 const C = window.StCore;
@@ -515,7 +515,7 @@ const ERR_TEXT = {
   NO_PRODUCTS: '商品マスターが空です', OP_CONFLICT: '同じ操作が別の内容で送られました', BAD_ENTRY: '記録の形が正しくありません',
   QTY_INVALID: '数量が正しくありません', ITEM_UNKNOWN: '商品が見つかりません', PLACE_INVALID: '数えた場所が今回の対象外です',
   ENTRY_CONFLICT: '同じ記録が別の内容で送られました', NOT_OWNER: '他の人の記録は取り消せません', NOT_IN_SCOPE: '今回の対象の棚ではありません',
-  NOT_COMPLETE: 'まだ数えていない商品があります', NOT_READY: '確定の条件を満たしていません', BAD_STATE: 'この状態ではできません', DB_ERROR: 'サーバーでエラーが起きました',
+  NOT_COMPLETE: '未計数の商品があります。途中で離れる場合は「担当を外す」を押してください', NOT_READY: '確定の条件を満たしていません', BAD_STATE: 'この状態ではできません', DB_ERROR: 'サーバーでエラーが起きました',
 };
 const errText = code => ERR_TEXT[code] || ('エラー: ' + code);
 
@@ -719,13 +719,13 @@ async function flush() {
   }
 }
 // 完了・確定の前: 未送信を送り切る（最大 ms 待つ）。送り切れたら true
-async function ensureFlushed(ms) {
+async function ensureFlushed(ms, matches = () => true) {
   const until = Date.now() + (ms || 10000);
-  while (sessionOps().length && Date.now() < until) {
+  while (sessionOps().some(matches) && Date.now() < until) {
     if (!S.flushing) flush();
     await new Promise(r => setTimeout(r, 300));
   }
-  return sessionOps().length === 0;
+  return !sessionOps().some(matches);
 }
 
 /* ============================================================
@@ -1758,7 +1758,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => flush());
 window.addEventListener('beforeunload', e => { if (S.ops.length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
-<script src="employee.js?rev=ffb4881597b2"></script>
+<script src="employee.js?rev=8fcf8607fe3a"></script>
 <script>boot();</script>
 </body>
 </html>

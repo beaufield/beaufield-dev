@@ -157,6 +157,8 @@ function workControls(place) {
   const own = EMP.owns(place);
   const canClaim = !a || (a.submitted && (isAdmin() || (a.userId === S.me.userId && a.deviceId === S.deviceId)));
   const status = a ? `${esc(a.name)}・${a.submitted ? "提出済み" : "作業中"}` : "担当者はまだ決まっていません";
+  const release = own ? `<button class="btn sec sm" data-act="releasePlace" data-place="${esc(place)}">担当を外す</button>
+    <p class="muted">途中で離れるときに使います。数えた数量は残り、次の人が続きを担当できます。</p>` : "";
   const claim = canClaim
     ? `<p>ここで担当を開始すると、商品を数えられます。</p>
       <button class="btn pri" data-act="claimPlace" data-place="${esc(place)}">${a?.submitted ? "この場所の計数を再開する" : "この場所を担当する"}</button>`
@@ -164,7 +166,7 @@ function workControls(place) {
   const tier = place !== STOCK && own ? shelfTierControls(place, ti) : "";
   const count = `<section class="work-stage"><h3>2. 商品を数える</h3>
     <p>「未計数」の商品を確認してください。「計数済み」は入力済みです。別に見つけた現物だけ追加してください。</p></section>`;
-  return `<div class="card"><section class="work-stage"><h3>1. 担当を決める</h3><p>${status}</p>${own ? "" : claim}</section>
+  return `<div class="card"><section class="work-stage"><h3>1. 担当を決める</h3><p>${status}</p>${own ? release : claim}</section>
     ${own ? tier + count : ""}</div>`;
 }
 function shelfTierControls(place, selected) {
@@ -229,6 +231,15 @@ SCREENS.discontinue = async params => {
 const originalPlaces = SCREENS.places;
 SCREENS.places = () => {
   originalPlaces();
+  const recorded = new Set([...S.view.active.values()].map(e => e.place));
+  for (const row of $("main").querySelectorAll('[data-act="openShelf"],[data-act="openStock"]')) {
+    const place = row.dataset.shelf ?? STOCK;
+    if (EMP.assignment(place)) continue;
+    const badge = document.createElement("span");
+    badge.className = "tag";
+    badge.textContent = recorded.has(place) ? "担当者なし・続きから" : "担当者なし";
+    row.querySelector(".name").append(" ", badge);
+  }
   $("main").insertAdjacentHTML(
     "afterbegin",
     `<div class="card"><b>担当・提出状況</b>${S.employee.assignments.map((a) => `<p>${esc(C.placeLabel(a.place))}：${esc(a.name)}・${a.submitted ? "提出済み" : "作業中"}</p>`).join("") || "<p>棚を開き、担当を開始してください。</p>"}</div>`,
@@ -1191,6 +1202,38 @@ Object.assign(ACT, {
       tier: EMP.tier(d.place),
     }),
   unknownNoJan: (d) => openUnknown("", d.place, "search"),
+  releasePlace: async (d, button) => {
+    if (button.disabled || !EMP.owns(d.place)) return;
+    button.disabled = true;
+    const sessionId = sid();
+    const epoch = EMP.assignment(d.place).epoch;
+    const sameAssignment = () => sid() === sessionId && EMP.owns(d.place) && EMP.assignment(d.place).epoch === epoch;
+    const applies = op => {
+      const place = op.entry?.place ?? S.server.get(op.entryId)?.place;
+      return op.sessionId === sessionId && (place == null || place === d.place);
+    };
+    try {
+      if (!navigator.onLine) return toast("担当を外すには通信が必要です。記録と担当は端末に残っています。", "error");
+      const draft = await kvGet(EMP.draftKey());
+      if (draft?.place === d.place && draft.ops.length) {
+        if (!sameAssignment() || draft.epoch !== epoch) return toast("下書きの担当情報を確認してください", "error");
+        if (!(await confirmYes("未保存の読取が " + draft.ops.length + " 個あります", "読み取った分を保存して、次の人に引き継ぎます。", "保存して担当を外す"))) return;
+        EMP.draft = draft;
+        if (!(await saveTally())) return;
+      }
+      if (!(await ensureFlushed(10000, applies)) || S.rejected.some(applies))
+        return toast("この棚の送信が完了していません。上の送信状況を確認し、もう一度「担当を外す」を押してください。", "error");
+      if (!sameAssignment()) return toast("担当が変わりました。棚の一覧を確認してください。", "error");
+      const result = await employeeAction("release", {place: d.place, assignmentEpoch: epoch});
+      if (!result) { await fetchState(false); render(); return; }
+      if (cur().name === "shelf" && cur().params.shelf === d.place || cur().name === "stock" && d.place === STOCK) back();
+      else render();
+      toast(C.placeLabel(d.place) + "の担当を外しました。未計数の商品はそのままです。");
+      await fetchState(false);
+    } catch {
+      toast("担当状況を確認できません。通信が戻ったら棚一覧で担当者を確認してください。", "error");
+    } finally { button.disabled = false; }
+  },
   submitPlace: async (d) => {
     const a = EMP.assignment(d.place);
     if (!a || a.userId !== S.me.userId || a.deviceId !== S.deviceId)
