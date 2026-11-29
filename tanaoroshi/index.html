@@ -274,7 +274,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.11.1';
+const APP_VERSION = 'v0.12.0';
 const DISCONTINUE_REQUEST = '廃番変更依頼';
 const requestsDiscontinue = e => e.kind === 'item' && e.qty === 0 && (e.memo || '').split('\n').includes(DISCONTINUE_REQUEST);
 const C = window.StCore;
@@ -1854,7 +1854,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => flush());
 window.addEventListener('beforeunload', e => { if (S.ops.length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
-<script src="employee.js?rev=530e538f7691"></script>
+<script src="employee.js?rev=36924d1d0980"></script>
 <script>boot();</script>
 </body>
 </html>

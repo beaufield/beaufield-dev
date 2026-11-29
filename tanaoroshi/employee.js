@@ -107,6 +107,10 @@ async function employeeAction(action, extra = {}) {
       toast("商品と数量は下に表示しています。端末の切替はサーバー更新後に使えます。");
       return null;
     }
+    if (action === "forceRelease" && r.error === "BAD_REQUEST" && extra.reason) {
+      toast("管理者の担当解除はサーバー更新後に使えます。", "error");
+      return null;
+    }
     toast(errText(r.error), "error");
     return null;
   }
@@ -224,12 +228,18 @@ function workControls(place) {
     : canClaim
     ? `<p>ここで担当を開始すると、商品を数えられます。</p>
       <button class="btn pri" data-act="claimPlace" data-place="${esc(place)}">${a?.submitted ? "この場所の計数を再開する" : "この場所を担当する"}</button>`
-    : a && !a.submitted && !own ? "<p>この棚は他の担当者が計数中です。</p>" : "";
+    : a && !a.submitted && !own ? "<p>この棚は他の担当者が計数中です。</p>" + forceReleaseControl(place, a) : "";
   const tier = place !== STOCK && own ? shelfTierControls(place, ti) : "";
   const count = `<section class="work-stage"><h3>2. 商品を数える</h3>
     <p>「未計数」の商品を確認してください。「計数済み」は入力済みです。別に見つけた現物だけ追加してください。</p></section>`;
   return `<div class="card"><section class="work-stage"><h3>1. 担当を決める</h3><p>${status}</p>${own ? release : claim}</section>
     ${own ? tier + count : ""}</div>`;
+}
+// 担当者が不在で元の端末も使えないときだけ、管理者が未提出の担当を外す。
+function forceReleaseControl(place, a) {
+  if (!isAdmin() || a.userId === S.me.userId) return "";
+  return `<button class="btn danger sm" data-act="forceReleasePlace" data-place="${esc(place)}" data-epoch="${esc(a.epoch)}">管理者として担当を解除する</button>
+    <p class="muted">担当者が不在で、元の端末も使えないときだけ使います。同期済みの数量は残ります。元の端末に残った未送信の記録は数量に入らず、確認が必要な記録として届きます。</p>`;
 }
 function shelfTierControls(place, selected) {
   // 定位置の段と実際の計数場所の両方を候補に含める。
@@ -1353,6 +1363,26 @@ Object.assign(ACT, {
     await fetchState(false);
     if (resumed && EMP.owns(d.place)) toast(C.placeLabel(d.place) + "の続きをこの端末で開きました");
   },
+  forceReleasePlace: async d => {
+    const a = EMP.assignment(d.place);
+    if (!isAdmin() || !a || a.submitted || String(a.epoch) !== d.epoch) return render();
+    if (!navigator.onLine) return toast("担当の解除には通信が必要です。電波が戻ってから押してください。","error");
+    const label = C.placeLabel(d.place);
+    const answer = await ask(`${a.name}さんの担当を解除しますか？`,
+      `${label}は未提出です。同期済みの記録は残り、別の担当者が続きを数えられます。${a.name}さんの端末に未送信の記録があっても数量には入りません。理由を入力してください。`,
+      [{ key: "yes", label: "担当を解除する", cls: "danger" }, { key: "no", label: "やめる" }],
+      { placeholder: "例：早退した・端末が故障した" });
+    if (!answer || answer.key !== "yes") return;
+    if (!answer.value) return toast("解除の理由を入力してください","error");
+    // 確認中に本人が提出・解除していないか、最新の担当を取り直してから送る。
+    await fetchState(false);
+    const now = EMP.assignment(d.place);
+    if (!now || now.submitted || now.epoch !== a.epoch) { render(); return toast("担当が変わりました。最新の状態を確認してください。","error"); }
+    const result = await employeeAction("forceRelease", { place: d.place, assignmentEpoch: a.epoch, reason: answer.value.slice(0, 200) });
+    await fetchState(false);
+    if (result) toast(`${label}の担当を解除しました`);
+    render();
+  },
   tapEmployeeItem: (d) => {
     const i = S.index.byCode.get(d.code);
     if (i) return openQty(i, d.place, "list");
@@ -1679,14 +1709,14 @@ renderLight = () => {
 let placeAction = null;
 function showPlaceAction() {
   if (!placeAction) return;
-  document.querySelectorAll('[data-act="claimPlace"],[data-act="submitPlace"],[data-act="resumeOwnPlace"]').forEach(button => {
+  document.querySelectorAll('[data-act="claimPlace"],[data-act="submitPlace"],[data-act="resumeOwnPlace"],[data-act="forceReleasePlace"]').forEach(button => {
     if (button.dataset.act !== placeAction.action || button.dataset.place !== placeAction.place) return;
     button.disabled = true;
     button.textContent = placeAction.label;
     button.setAttribute("aria-busy","true");
   });
 }
-for (const action of ["claimPlace","submitPlace","resumeOwnPlace"]) {
+for (const action of ["claimPlace","submitPlace","resumeOwnPlace","forceReleasePlace"]) {
   const perform = ACT[action];
   ACT[action] = async (data, button) => {
     if (placeAction) return;
