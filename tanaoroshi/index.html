@@ -111,7 +111,9 @@
   /* 数量入力の主操作は縦画面で常に見えるようにし、履歴だけ別に開く。 */
   .sheet-body:has(.qty-entry) { max-height: 100%; padding: 10px 12px max(10px,env(safe-area-inset-bottom)); }
   .qty-entry { display: grid; gap: 6px; }
-  .qty-entry .q-name { font-size: 17px; overflow-wrap: anywhere; }
+  .qty-entry .q-name { color: #a11d2d; font-weight: 800; font-size: 19px; overflow-wrap: anywhere; }
+  .qty-book { color: #37453c; font-size: 14px; line-height: 1.3; }
+  .qty-book strong { margin-left: .4em; }
   .qty-meta, .qty-actions { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
   .qty-meta { font-size: 13px; color: #47534d; }
   .qty-meta button { flex: none; background: transparent; color: #264b3a; border: 0; padding: 6px; text-decoration: underline; }
@@ -137,6 +139,7 @@
   /* スキャン */
   .scanner { position: fixed; inset: 0; z-index: 50; background: #101312; color: #fff; display: flex; flex-direction: column; overflow-y: auto; }
   .scan-top { flex: none; padding: calc(10px + env(safe-area-inset-top)) 14px 10px; font-weight: 700; display: flex; gap: 10px; justify-content: space-between; align-items: center; }
+  #scanSound { margin-left: auto; font-size: 14px; padding: 8px; flex-shrink: 0; }
   .scan-top button { background: none; border: 1px solid #555; color: #fff; border-radius: 10px; padding: 8px 14px; }
   #scanBox { flex: 1 0 140px; min-height: 140px; position: relative; overflow: hidden; background: #202622; }
   .scanner.tally #scanBox { flex-basis: 120px; min-height: 120px; }
@@ -207,7 +210,7 @@
 <div id="sheet" class="sheet hidden"><div class="sheet-bg" id="sheetBg"></div><div class="sheet-body" id="sheetBody"></div></div>
 <div id="modal" class="modal hidden"><div class="modal-box" id="modalBox"></div></div>
 <div id="scanner" class="scanner hidden">
-  <div class="scan-top"><span id="scanLabel">読み取り中</span><button type="button" id="scanClose">閉じる</button></div>
+  <div class="scan-top"><span id="scanLabel">読み取り中</span><button type="button" id="scanSound">読取音を確認</button><button type="button" id="scanClose">閉じる</button></div>
   <div class="scan-modes" id="scanModes" aria-label="数え方">
     <button type="button" id="scanKeyMode" aria-pressed="true">読んで数量入力</button>
     <button type="button" id="scanTallyMode" aria-pressed="false">1個ずつ自動加算</button>
@@ -241,7 +244,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.4.0';
+const APP_VERSION = 'v0.5.0';
 const C = window.StCore;
 const STOCK = C.STOCK;
 const SESSION_KEY = 'bf_session';
@@ -283,26 +286,75 @@ function toast(msg, type) {
   clearTimeout(toast._t); toast._t = setTimeout(() => { t.className = ''; }, type === 'error' ? 3500 : 1800);
 }
 let audioCtx = null;
-function enableScanAudio() {
-  // iOSではカメラの認識コールバックより前に、利用者のタップで音を有効化する。
+let soundSequence = 0;
+function updateSoundButton() {
+  $('scanSound').textContent = audioCtx?.state === 'running' ? '読取音を確認' : '読取音を再開';
+}
+async function enableScanAudio() {
+  // カメラ起動時・画面復帰時・次のタップで、iOSの音声割り込みからも復帰する。
   try {
-    audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
-    if (audioCtx.state !== 'running') audioCtx.resume().catch(() => {});
-    const silent = audioCtx.createBufferSource();
-    silent.buffer = audioCtx.createBuffer(1, 1, audioCtx.sampleRate);
-    silent.connect(audioCtx.destination);
-    silent.start();
+    const fresh = !audioCtx || audioCtx.state === 'closed';
+    if (fresh) {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      audioCtx.onstatechange = updateSoundButton;
+    }
+    const ctx = audioCtx;
+    updateSoundButton();
+    if (!fresh && ctx.state === 'running') return ctx;
+    const ready = ctx.state === 'running' ? Promise.resolve() : ctx.resume();
+    if (fresh) {
+      const silent = ctx.createBufferSource();
+      silent.buffer = ctx.createBuffer(1, 1, ctx.sampleRate);
+      silent.connect(ctx.destination);
+      silent.onended = () => silent.disconnect();
+      silent.start();
+    }
+    await ready;
+    return ctx;
+  } catch { return null; }
+}
+function playScanTone(ok) {
+  const seq = ++soundSequence;
+  const started = performance.now();
+  const play = ctx => {
+    // 復帰を待っている間に古くなった読取音を、後の商品の音として鳴らさない。
+    if (!ctx || ctx !== audioCtx || ctx.state !== 'running' || seq !== soundSequence ||
+        document.hidden || performance.now() - started > 600) return;
+    const tone = ctx.createOscillator(), gain = ctx.createGain();
+    tone.frequency.value = ok ? 1320 : 330;
+    gain.gain.value = 0.16;
+    tone.connect(gain); gain.connect(ctx.destination);
+    tone.onended = () => { tone.disconnect(); gain.disconnect(); };
+    tone.start(); tone.stop(ctx.currentTime + (ok ? 0.14 : 0.25));
+  };
+  try {
+    if (audioCtx?.state === 'running') play(audioCtx);
+    else enableScanAudio().then(play).catch(() => {});
   } catch {}
 }
 function beep(ok) {
-  try {
-    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
-    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
-    o.frequency.value = ok ? 1320 : 330; g.gain.value = 0.16;
-    o.connect(g); g.connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime + (ok ? 0.14 : 0.25));
-  } catch (e) {}
-  try { if (navigator.vibrate) navigator.vibrate(ok ? 40 : [60, 60, 60]); } catch (e) {}
+  playScanTone(ok);
+  try { if (navigator.vibrate) navigator.vibrate(ok ? 40 : [60, 60, 60]); } catch {}
 }
+$('scanSound').onclick = () => {
+  // 状態が running のまま無音になる場合も、音声だけを作り直して試せる。
+  const old = audioCtx;
+  if (old) {
+    old.onstatechange = null;
+    if (old.state !== 'closed') old.close().catch(() => {});
+    audioCtx = null;
+  }
+  playScanTone(true);
+};
+document.addEventListener('click', e => {
+  if (scan.active && e.target.closest('button') && !e.target.closest('#scanSound') &&
+      audioCtx?.state !== 'running') enableScanAudio();
+}, true);
+function recoverScanAudio() {
+  if (!document.hidden && scan.active && audioCtx?.state !== 'running') enableScanAudio();
+}
+window.addEventListener('pageshow', recoverScanAudio);
+document.addEventListener('visibilitychange', recoverScanAudio);
 function savePref() { try { localStorage.setItem(PREF_KEY, JSON.stringify(S.pref)); } catch (e) {} }
 function loadPref() { try { Object.assign(S.pref, JSON.parse(localStorage.getItem(PREF_KEY) || '{}')); } catch (e) {} }
 const isAdmin = () => S.me && S.me.role === 'admin';
@@ -758,7 +810,7 @@ SCREENS.home = () => {
         <div class="grid2"><button class="btn sec sm" data-act="goReport">進捗・差異</button><button class="btn sec sm" data-act="goClose">確定へ</button>
         <button class="btn sec sm" data-act="goAddShelves">棚を追加</button><button class="btn sec sm" data-act="printList">印刷用一覧</button>
         <button class="btn sec sm" data-act="goHistory">過去の棚卸し</button><button class="btn danger sm" data-act="cancelSession">中止する</button></div>
-        <label class="toggle">画面に帳簿在庫を表示する<input type="checkbox" id="prefBook" ${S.pref.showBook ? 'checked' : ''}></label></div>`;
+        <label class="toggle">商品一覧に帳簿在庫を表示する<input type="checkbox" id="prefBook" ${S.pref.showBook ? 'checked' : ''}></label></div>`;
     }
     h += `<div class="card"><h2>気づいたことをメモ</h2><textarea id="memoText" placeholder="迷った場面、読めなかった商品など"></textarea>
       <button class="btn sec sm" data-act="saveMemo">メモを残す</button></div>`;
@@ -1614,7 +1666,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => flush());
 window.addEventListener('beforeunload', e => { if (S.ops.length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
-<script src="employee.js?rev=faa83a66b643"></script>
+<script src="employee.js?rev=d660aabdb847"></script>
 <script>boot();</script>
 </body>
 </html>

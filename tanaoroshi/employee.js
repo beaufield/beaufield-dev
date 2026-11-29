@@ -292,7 +292,12 @@ openQty = async (item, place, method, janRaw) => {
   const here = S.view.byKey.get(item.code + "|" + C.location(place, tier));
   const st = { value: "", mode: ids.length ? "" : "add", saving: false };
   const locationLabel = C.placeLabel(C.location(place, tier));
+  // 開始時の商品マスターを参考表示する。実棚数は本人が入力するまで空欄に保つ。
+  const bookReference = isAdmin()
+    ? `<p class="qty-book">マスター在庫（開始時）<strong>${item.book == null ? "未取得" : num(item.book) + " " + esc(item.unit)}</strong></p>`
+    : "";
   openSheet(`<section class="qty-entry"><div class="q-name">${esc(item.name)}</div>
+    ${bookReference}
     <div class="qty-meta"><span>${method === "scan" ? "読取済み · " : ""}${esc(item.code)} · ${esc(locationLabel)} · ${esc(item.unit)}</span><button id="qtyHistory">登録履歴</button></div>
     ${!item.inScope ? '<p class="qty-preview">一覧外の商品です。保存後に管理者が確認します。</p>' : ""}
     ${ids.length ? `<p class="qty-preview">この場所に ${num(here?.qty ?? 0)} ${esc(item.unit)} 登録済み</p><div class="modes"><button data-emode="replace">数え直して変更</button><button data-emode="add">見つけた分を追加</button></div>` : ""}
