@@ -147,6 +147,50 @@ input[type="number"]:focus { border-color: #2a6acc; }
 .btn-full    { width: 100%; }
 .btn-half    { flex: 1; }
 
+/* 出荷登録中と直前の結果 */
+#tab-shipping .btn:focus-visible,
+#sh-result summary:focus-visible {
+  outline: 2px solid #1a4a8a;
+  outline-offset: 3px;
+}
+#tab-shipping .shipping-register:disabled[aria-busy="true"] {
+  background: #1a4a8a !important;
+  color: #fff !important;
+  cursor: wait;
+}
+.shipping-result {
+  border-left: 4px solid #1a8a4a;
+  overflow-wrap: anywhere;
+}
+.shipping-result.has-review { border-left-color: #bc7118; }
+.shipping-result h2 { font-size: 17px; scroll-margin-top: 65px; }
+.shipping-result p, .shipping-result details { margin-top: 8px; font-size: 14px; }
+.shipping-result .result-context { color: #444; }
+.shipping-result .result-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 10px;
+  font-size: 14px;
+  font-weight: bold;
+  list-style: none;
+}
+.shipping-result .result-counts li { white-space: nowrap; }
+.shipping-result details {
+  padding: 8px 10px;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+}
+.shipping-result summary { cursor: pointer; }
+.shipping-result details ul {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  max-height: 160px;
+  overflow: auto;
+  font-family: monospace;
+}
+.shipping-result .result-return { margin-top: 12px; white-space: normal; }
+
 /* ラジオボタン */
 .radio-group { display: flex; gap: 24px; align-items: center; }
 .radio-label {
@@ -568,7 +612,7 @@ select:focus { border-color: #2a6acc; }
       <div class="serial-list" id="sh-single-list"><div class="serial-list-empty">シリアルを追加してください</div></div>
       <div class="action-row">
         <button class="btn btn-gray btn-half" onclick="clearSingleList('sh')">クリア</button>
-        <button class="btn btn-primary btn-half" id="sh-single-register-btn"
+        <button class="btn btn-primary btn-half shipping-register" id="sh-single-register-btn"
                 onclick="doRegisterShipping('single')" disabled>⑥登録</button>
       </div>
     </div>
@@ -588,10 +632,19 @@ select:focus { border-color: #2a6acc; }
       <div class="serial-list" id="sh-seq-list"><div class="serial-list-empty">連番作成してください</div></div>
       <div class="action-row">
         <button class="btn btn-gray btn-half" onclick="clearSeqList('sh')">連番クリア</button>
-        <button class="btn btn-primary btn-half" id="sh-seq-register-btn"
+        <button class="btn btn-primary btn-half shipping-register" id="sh-seq-register-btn"
                 onclick="doRegisterShipping('seq')" disabled>⑧登録</button>
       </div>
     </div>
+    <section class="card shipping-result" id="sh-result" aria-labelledby="sh-result-title" hidden>
+      <h2 id="sh-result-title" tabindex="-1" aria-describedby="sh-result-customer sh-result-counts">直前の出荷登録結果</h2>
+      <p id="sh-result-customer"></p>
+      <p class="result-context" id="sh-result-context"></p>
+      <ul class="result-counts" id="sh-result-counts"></ul>
+      <p id="sh-result-message" hidden></p>
+      <div id="sh-result-details"></div>
+      <button type="button" class="btn btn-gray result-return" id="sh-result-return" hidden>登録済み分を返品・取消タブで開く</button>
+    </section>
   </div><!-- /tab-shipping -->
 
   <!-- ========================================================
@@ -792,7 +845,7 @@ select:focus { border-color: #2a6acc; }
 const GAS_URL    = 'https://script.google.com/macros/s/AKfycbwwQVp9pRomDpUlb50CMkh6suHHCvu2gJnLkqnt-cftkudSQUWnFx13X60rh0hgINHKEw/exec';
 const PORTAL_URL = 'https://beaufield.github.io/beaufield-dev/';
 const SESSION_KEY = 'bf_session';
-const APP_VERSION = 'v2.17.0';
+const APP_VERSION = 'v2.18.0';
 document.getElementById('versionBar').textContent = 'HTML ' + APP_VERSION;
 document.getElementById('versionLabel').textContent = 'HTML ' + APP_VERSION;
 
@@ -809,6 +862,8 @@ var appState = {
   rtSelectedProduct: null,
   shSingleSerials: [],
   shSeqSerials:    [],
+  shRegistering:   false,
+  shUnconfirmed:   new Map(), // 応答不明の出荷を同じ画面から再送したときに照合する
   rtSingleSerials: [],
   rtSeqSerials:    [],
   lastSearchResults: []
@@ -922,7 +977,8 @@ function _gasTimeoutFor(action) {
 }
 
 // 通信中オーバーレイが開いていれば、再試行中であることをメッセージで知らせる
-function _gasNotifyRetry(attemptNumber) {
+function _gasNotifyRetry(attemptNumber, meta) {
+  if (meta && meta.onRetry) meta.onRetry();
   var overlay = document.getElementById('loadingOverlay');
   var msgEl   = document.getElementById('loadingMsg');
   if (overlay && msgEl && overlay.classList.contains('active')) {
@@ -972,7 +1028,7 @@ async function _gasCall(url, init, timeoutMs, meta) {
       lastErr = e;
       var transient = e.name === 'GasTransientError' || e.name === 'AbortError' || e.name === 'TypeError';
       if (!transient || attempt === retries) break;
-      _gasNotifyRetry(attempt + 1);
+      _gasNotifyRetry(attempt + 1, meta);
       await new Promise(function(r) { setTimeout(r, attempt === 0 ? 1000 : 3000); });
     }
   }
@@ -987,7 +1043,7 @@ async function _gasRequest(url, init, timeoutMs, hasToken, meta) {
 
   // 認証確認そのものが一時的に失敗しただけ。ログアウトさせず1回だけ全再送する
   if (data && data.error === 'AUTH_UNAVAILABLE') {
-    _gasNotifyRetry(1);
+    _gasNotifyRetry(1, meta);
     if (meta) meta.retried = true;
     return await _gasCall(url, init, timeoutMs, meta);
   }
@@ -995,7 +1051,7 @@ async function _gasRequest(url, init, timeoutMs, hasToken, meta) {
   // トークンを送っているのにSESSION_INVALID＝POSTボディ喪失の可能性があるので
   // 1回だけ全再送する。2連続でSESSION_INVALIDのときだけ本当に無効とみなす
   if (data && data.error === 'SESSION_INVALID' && hasToken) {
-    _gasNotifyRetry(1);
+    _gasNotifyRetry(1, meta);
     if (meta) meta.retried = true;
     var retryData = await _gasCall(url, init, timeoutMs, meta);
     if (retryData && retryData.error === 'SESSION_INVALID') {
@@ -1368,26 +1424,39 @@ function clearSeqList(tab) {
 // 出荷登録：実行
 // ============================================================
 async function doRegisterShipping(method) {
+  if (appState.shRegistering) return;
   var product  = appState.shSelectedProduct;
   var customer = document.getElementById('sh-customer').value.trim();
   var shipDate = document.getElementById('sh-date').value;
   if (!product)  { showToast('商品を選択してください', 'error'); return; }
   if (!customer) { showToast('得意先を入力してください', 'error'); return; }
   if (!shipDate) { showToast('出荷日を入力してください', 'error'); return; }
-  var serials = (method === 'single') ? appState.shSingleSerials : appState.shSeqSerials;
+  var listKey = method === 'single' ? 'shSingleSerials' : 'shSeqSerials';
+  var serials = appState[listKey].slice();
   if (serials.length === 0) { showToast('シリアルNoを追加してください', 'error'); return; }
 
   if (!confirm(product.name + '\n得意先: ' + customer + '\n' + serials.length + '件を出荷登録しますか？')) return;
 
-  showLoading(true);
+  var button = document.getElementById('sh-' + method + '-register-btn');
+  var buttonLabel = button.textContent;
+  var shippingTab = document.getElementById('tab-shipping');
+  var tabs = document.querySelector('.tab-bar');
+  appState.shRegistering = true;
+  shippingTab.inert = true;
+  tabs.inert = true;
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  button.textContent = '登録中…';
+  document.getElementById('sh-result').hidden = true;
+
+  var retryMeta = {
+    retried: false,
+    onRetry: function() { button.textContent = '登録中…（再接続）'; }
+  };
+  var res;
+  var failureMessage = '';
   try {
-    // retryMeta.retried: このリクエストが通信エラーで自動再送された場合にtrueになる。
-    // registerShippingは同一シリアルを重複スキップする設計のため、再送で
-    // 「実は自分の直前の送信がすでに成功していた」ケースが起こりうる
-    // （通信エラー表示 → 実は登録済み、の温床）。この場合はスキップを
-    // 「他の人がすでに出荷登録済み」と誤解させる取消・返品への誘導をしない
-    var retryMeta = { retried: false };
-    var res = await gasPost({
+    res = await gasPost({
       action:       'registerShipping',
       productCode:  product.code,
       productName:  product.name,
@@ -1401,74 +1470,112 @@ async function doRegisterShipping(method) {
       series:       product.series || '',
       size:         product.size   || ''
     }, retryMeta);
-    if (res.success) {
-
-      // ── スキップなし: 全クリアして終了 ──────────────────────
-      if (res.skipped === 0) {
-        showToast(res.registered + '件登録完了', 'success');
-        if (method === 'single') { appState.shSingleSerials = []; renderSingleList('sh'); }
-        else                     { appState.shSeqSerials = [];    renderSeqList('sh'); }
-        return;
-      }
-
-      // 登録済み分のみリストから除去・スキップ分は保持（取消後に再登録できるよう）
-      var skippedSet = {};
-      res.skippedSerials.forEach(function(s) { skippedSet[s] = true; });
-      if (method === 'single') {
-        appState.shSingleSerials = appState.shSingleSerials.filter(function(s) { return skippedSet[s]; });
-        renderSingleList('sh');
-      } else {
-        appState.shSeqSerials = appState.shSeqSerials.filter(function(s) { return skippedSet[s]; });
-        renderSeqList('sh');
-      }
-
-      // ── 通信リトライが起きた上でのスキップ: おそらく自分の直前の送信が
-      //    通信エラーの陰で実は成功していただけ。取消・返品への誘導はしない ──
-      if (retryMeta.retried) {
-        var toastMsgRetried = res.registered > 0
-          ? res.registered + '件登録完了（' + res.skipped + '件は通信エラー時にすでに登録済みでした）'
-          : res.skipped + '件は通信エラー時にすでに登録済みでした（再登録不要です）';
-        showToast(toastMsgRetried, res.registered > 0 ? 'success' : 'success');
-        return;
-      }
-
-      // ── 一部/全件スキップあり（通常経路＝他者による既存出荷の可能性） ──────
-      var toastMsg = res.registered > 0
-        ? res.registered + '件登録完了（' + res.skipped + '件は出荷中のためスキップ）'
-        : res.skipped + '件すべてが出荷中のためスキップされました';
-      showToast(toastMsg, res.registered > 0 ? 'success' : 'warn');
-
-      // トースト表示後に確認ダイアログ
-      setTimeout(function() {
-        var list    = res.skippedSerials;
-        var preview = list.length <= 5
-          ? list.join('\n')
-          : list.slice(0, 3).join('\n') + '\n…他 ' + (list.length - 3) + '件';
-        var msg2 =
-          'スキップした ' + res.skipped + '件はすでに出荷中です:\n\n' +
-          preview + '\n\n' +
-          '取消・返品処理へ移動しますか？\n' +
-          '（出荷タブのシリアルリストはそのまま保持されます）';
-        if (confirm(msg2)) {
-          goToReturnFromShipping(res.skippedSerials);
-        }
-      }, 600);
-
-    } else {
-      showToast('登録失敗: ' + res.message, 'error');
-    }
-  } catch(e) {
-    showToast(_gasErrorMessage(e), 'error');
+  } catch (e) {
+    failureMessage = '出荷登録の応答を受け取れませんでした。';
   } finally {
-    showLoading(false);
+    appState.shRegistering = false;
+    shippingTab.inert = false;
+    tabs.inert = false;
+    button.removeAttribute('aria-busy');
+    button.textContent = buttonLabel;
   }
+
+  var skipped = new Set(res && Array.isArray(res.skippedSerials) ? res.skippedSerials : []);
+  var requested = new Set(serials);
+  var validResult = res && res.success === true && Array.isArray(res.skippedSerials) &&
+    res.skippedSerials.length === skipped.size && res.skipped === skipped.size &&
+    res.registered === serials.length - skipped.size &&
+    res.skippedSerials.every(function(serial) { return requested.has(serial); });
+  var unconfirmed = appState.shUnconfirmed.get(product.code) || new Set();
+  var registered = [], alreadyShipped = [], needsReview = [];
+
+  serials.forEach(function(serial) {
+    if (!validResult || (skipped.has(serial) && (retryMeta.retried || unconfirmed.has(serial)))) {
+      // 自動・手動再送のスキップは、直前の送信が反映済みの可能性がある。
+      needsReview.push(serial);
+      unconfirmed.add(serial);
+    } else if (skipped.has(serial)) {
+      alreadyShipped.push(serial);
+    } else {
+      registered.push(serial);
+      unconfirmed.delete(serial);
+    }
+  });
+  if (unconfirmed.size) appState.shUnconfirmed.set(product.code, unconfirmed);
+  else appState.shUnconfirmed.delete(product.code);
+
+  if (validResult) {
+    // 新規登録を確認できた分だけ消し、スキップ分は確認・再登録用に残す。
+    appState[listKey] = serials.filter(function(serial) { return skipped.has(serial); });
+  } else if (!failureMessage) {
+    failureMessage = res && res.success === false && res.message
+      ? String(res.message)
+      : '出荷登録の結果を確認できませんでした。';
+  }
+  if (method === 'single') renderSingleList('sh');
+  else renderSeqList('sh');
+
+  renderShippingResult({ product, customer, shipDate, method, registered, alreadyShipped, needsReview, message: failureMessage });
+}
+
+function renderShippingResult(result) {
+  var { product, customer, shipDate, method, registered, alreadyShipped, needsReview, message } = result;
+  var panel = document.getElementById('sh-result');
+  var counts = document.getElementById('sh-result-counts');
+  var details = document.getElementById('sh-result-details');
+  var note = document.getElementById('sh-result-message');
+  var returnButton = document.getElementById('sh-result-return');
+  var groups = [
+    { label: '登録', serials: registered },
+    { label: '登録済み', serials: alreadyShipped },
+    { label: '要確認', serials: needsReview }
+  ];
+
+  document.getElementById('sh-result-customer').textContent = '得意先　' + customer;
+  document.getElementById('sh-result-context').textContent =
+    shipDate.replace(/-/g, '/') + ' ｜ ' + product.name + '（' + product.code + '） ｜ ' +
+    (method === 'single' ? '単独' : '連番');
+  counts.replaceChildren();
+  details.replaceChildren();
+  groups.forEach(function(group) {
+    var label = group.label + ' ' + group.serials.length + '件';
+    var count = document.createElement('li');
+    count.textContent = label;
+    counts.appendChild(count);
+    if (!group.serials.length) return;
+
+    var section = document.createElement('details');
+    var summary = document.createElement('summary');
+    var list = document.createElement('ul');
+    summary.textContent = label + 'のシリアルNo';
+    group.serials.forEach(function(serial) {
+      var item = document.createElement('li');
+      item.textContent = serial;
+      list.appendChild(item);
+    });
+    section.append(summary, list);
+    details.appendChild(section);
+  });
+
+  if (alreadyShipped.length) {
+    message += ' 登録済み分は出荷中のためスキップしました。';
+  }
+  if (needsReview.length) {
+    message += ' 要確認分は、検索タブで商品とシリアルNoを指定し、出荷日・得意先を照合してください。';
+  }
+  note.textContent = message.trim();
+  note.hidden = !note.textContent;
+  returnButton.hidden = !alreadyShipped.length;
+  returnButton.onclick = alreadyShipped.length
+    ? function() { goToReturnFromShipping(product, alreadyShipped); }
+    : null;
+  panel.classList.toggle('has-review', Boolean(alreadyShipped.length || needsReview.length));
+  panel.hidden = false;
+  document.getElementById('sh-result-title').focus();
 }
 
 // 出荷登録のスキップ分を返品・取消タブにセットして遷移
-function goToReturnFromShipping(skippedSerials) {
-  var product = appState.shSelectedProduct;
-  if (!product) return;
-
+function goToReturnFromShipping(product, skippedSerials) {
   // 返品タブに商品をセット（出荷登録と同じ商品）
   selectProduct('rt', product);
 
@@ -1487,7 +1594,7 @@ function goToReturnFromShipping(skippedSerials) {
 
   // 返品・取消タブへ遷移
   switchTab('return');
-  showToast('取消後、出荷タブに戻るとシリアルが残っています', 'success');
+  showToast('返品・取消タブで対象を確認してください', 'success');
 }
 
 // ============================================================
