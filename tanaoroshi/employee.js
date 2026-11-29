@@ -224,7 +224,7 @@ SCREENS.discontinue = async params => {
     return [code, item?.jan || "", item?.name || code, view.byCode.get(code)?.total ?? 0, item?.unit || "", [...groups.get(code)].join("／")];
   });
   $("main").innerHTML = `<div class="card"><h2>${esc(session.name)}</h2><p>廃番変更の依頼　<b>${rows.length} 品</b></p>${rows.length ? '<button class="btn sec" id="exportDiscontinue">依頼一覧をCSV出力</button>' : '<p>廃番変更の依頼はありません。</p>'}</div>` +
-    rows.map(([code, jan, name, total, unit, places]) => `<div class="card"><b>${esc(name)}</b><p>商品コード ${esc(code)}${jan ? "　JAN " + esc(jan) : ""}</p><p>全棚の実棚数　<b>${num(total)} ${esc(unit)}</b></p><div class="muted">依頼　${esc(places)}</div></div>`).join("");
+    rows.map(([code, jan, name, total, unit, places]) => `<div class="card"><b>${esc(name)}</b><p>商品コード ${esc(code)}${jan ? "　JAN " + esc(jan) : ""}</p><p>全棚の実棚数　<b>${num(total)} ${esc(unit)}</b></p>${total > 0 ? "<p>現物の記録があります。廃番変更の前に、登録履歴と商品の取扱状況を確認してください。</p>" : ""}<div class="muted">依頼　${esc(places)}</div></div>`).join("");
   if ($("exportDiscontinue")) $("exportDiscontinue").onclick = () => download(fileBase(session) + "_廃番変更依頼.csv",
     C.toCsv([["商品コード","JAN","商品名","全棚の実棚数","単位","依頼した場所・担当"], ...rows]));
 };
@@ -256,14 +256,14 @@ SCREENS.shelf = ({ shelf }) => {
     (i) =>
       (i.shelf === shelf && i.inScope && (!tier || i.tier === tier)) || found.has(i.code),
   );
-  const uncounted = items.filter(i => !C.isCounted(i, S.view));
+  const uncounted = items.filter(i => !C.isCounted(i, S.view, shelf));
   const visibleItems = S.pref.onlyUncounted ? uncounted : items;
   const p = shelfStats(shelf);
   const own = EMP.owns(shelf);
   $("main").innerHTML =
     workControls(shelf) + (own ?
     `<p class="shelf-progress"><b>${esc(C.shelfLabel(shelf))}の対象商品</b>　計数済み ${p.counted}／${p.total} 品</p>
-    <label class="toggle">未計数のみ（${uncounted.length}品）<input type="checkbox" id="onlyUnc" ${S.pref.onlyUncounted ? "checked" : ""}></label>
+    <label class="toggle">この棚で未確認のみ（${uncounted.length}品）<input type="checkbox" id="onlyUnc" ${S.pref.onlyUncounted ? "checked" : ""}></label>
     <div class="list" aria-label="${esc(tier ? tier + "段の商品" : "棚全体の商品")}">${
       visibleItems
         .map(
@@ -281,7 +281,7 @@ SCREENS.shelf = ({ shelf }) => {
               )
               .join(
                 "／",
-              )}</div></div><div class="side">${statusHtml(i)}</div></div>`,
+              )}</div></div><div class="side">${statusHtml(i, shelf)}</div></div>`,
         )
         .join("") ||
       (S.pref.onlyUncounted ? '<div class="row">この表示範囲に未計数の商品はありません。</div>' : '<div class="row">この場所の商品はまだ一覧にありません。現物はバーコードか商品検索で登録できます。</div>')
@@ -324,7 +324,7 @@ SCREENS.search = ({ place }) => {
       hits
         .map(
           (i) =>
-            `<div class="card"><button class="btn sec" data-act="tapEmployeeItem" data-code="${esc(i.code)}" data-place="${esc(place)}">${esc(i.name)}（${esc(i.code)}）</button><p>${esc(i.unit)}・定位置 ${esc(C.placeLabel(C.location(i.shelf, i.tier)))}${i.inScope ? "" : "・一覧外／発見登録"}</p>${sharedHtml(i, place, EMP.tier(place))}</div>`,
+            `<div class="card"><button class="btn sec" data-act="pickSearch" data-code="${esc(i.code)}" data-place="${esc(place)}">${esc(i.name)}（${esc(i.code)}）</button><p>${esc(i.unit)}・定位置 ${esc(C.placeLabel(C.location(i.shelf, i.tier)))}${i.inScope ? "" : "・一覧外／発見登録"}</p>${sharedHtml(i, place, EMP.tier(place))}</div>`,
         )
         .join("") ||
       ($("q").value.trim()
@@ -347,6 +347,7 @@ openQty = async (item, place, method, janRaw) => {
   });
   const ids = C.groupIds(S.view, item.code, place, tier);
   const here = S.view.byKey.get(item.code + "|" + C.location(place, tier));
+  const overlap = groupRows(item.code).filter(g => g.place === place && g.tier !== tier && (!tier || !g.tier));
   const st = { value: "", mode: ids.length ? "" : "add", saving: false };
   const locationLabel = C.placeLabel(C.location(place, tier));
   // 開始時の商品マスターを参考表示する。実棚数は本人が入力するまで空欄に保つ。
@@ -377,7 +378,7 @@ openQty = async (item, place, method, janRaw) => {
     $("employeePreview").textContent = !st.mode
       ? "追加か数え直しかを選んでください。"
       : st.value === ""
-        ? "数量を入力。現物がないときは 0 を押してください。" 
+        ? overlap.length ? "この棚に段の指定が重なる記録があります。「登録履歴」を確認し、別の現物だけ入力してください。" : "数量を入力。現物がないときは 0 を押してください。"
         : st.mode === "replace"
           ? `この場所の ${here?.qty || 0} ${item.unit} を ${q} ${item.unit} に変更します。他の場所は変更しません。`
           : `${q} ${item.unit} を追加し、この場所は合計 ${(here?.qty || 0) + q} ${item.unit} になります。`;
@@ -482,7 +483,7 @@ openUnknown = async (raw, place, method) => {
   $("uSearch").onclick = () => {
     $("sheet").classList.add("hidden");
     scan.close();
-    go("search", { place, tier, countMode: "key" });
+    go("search", { place, tier, janRaw: raw });
   };
   const old = $("uSave").onclick;
   $("uSave").onclick = () => {
@@ -531,7 +532,7 @@ function readFeedback() {
   if (scan.readState === "加算済みのJAN") return ["ready", "この箱は加算済みです", name + "　次の箱のバーコードを枠の中央へ。"];
   if (scan.readState === "箱の入替を確認中") return ["ready", "次の箱を確認中", name + "　枠の中央で少し止めてください。"];
   if (scan.readState === "今回の加算") return ["ready", "1個追加しました", name];
-  if (scan.readState === "商品照合不可") return ["error", "商品を特定できません", "商品マスターのJANを確認してください。"];
+  if (scan.readState === "商品照合不可") return ["error", "商品を特定できません", "「商品検索」で商品名・容量・色番を照合してください。"];
   return ["ready", "バーコードを探しています", "次の箱のバーコードを枠の中央へ。"];
 }
 scan.tallyFrame = function(codes, moved, now, frame) {
@@ -679,7 +680,7 @@ function scannerStatus() {
   }
   if (scan.userPaused) return ["pause", "カメラの読取を停止中", "かざしても読み取りません。「読取を再開」を押すと続けられます。"];
   if (scan.multiple) return ["pause", "複数のバーコードが見えています", "数える商品のバーコード1本だけを枠に入れてください。"];
-  if (scan.notice) return ["error", scan.notice, "次の商品をかざすか、同じ商品を再入力するには「JANを手入力」を押してください。"];
+  if (scan.notice) return ["error", scan.notice, "JANで特定できないときは「商品検索」から続けられます。"];
   if (scan.savedCount && performance.now() < scan.savedUntil) return ["ready", scan.savedCount + "個を端末に保存しました",
     "続けるときは次の商品をかざしてください。"];
   if (scan.mode === "tally" && !scan.paused && !scan.noRead) return readFeedback();
@@ -700,6 +701,7 @@ function renderScanner() {
   $("scanModes").classList.toggle("hidden", location);
   const trial = scan.mode === "trial";
   $("scanManual").classList.toggle("hidden", location || trial);
+  $("scanSearch").classList.toggle("hidden", location || trial);
   $("scanPlace").classList.toggle("hidden", location || trial);
   $("scanClose").disabled = EMP.busy;
   $("scanLabel").textContent = C.placeLabel(C.location(scan.place, scan.tier)) + (location ? " · 棚札QR" : " · 商品読取");
@@ -810,6 +812,12 @@ $("scanPlace").onclick = async () => {
   scan.close();
   if (S.stack.at(-2)?.name === "places") back();
   else go("places");
+};
+$("scanSearch").onclick = async () => {
+  if (EMP.busy || scan.inspecting || !(await commitBeforeLeaving())) return;
+  const place = scan.place, tier = EMP.tier(place);
+  scan.close();
+  go("search", {place, tier});
 };
 $("scanClose").onclick = () => {
   if (EMP.busy || scan.inspecting) return;
@@ -943,8 +951,8 @@ scan.recordTally = async function (text, manual = false) {
     const hits = S.index.byJan.get(C.janKey(raw)) || [];
     if (hits.length !== 1) {
       beep(false);
-      this.notice = hits.length ? "JANが重複しています。数量入力に切り替えて商品を選んでください。"
-        : "JAN " + raw + " は商品マスターにありません。数量入力で仮登録できます。";
+      this.notice = hits.length ? "同じJANに複数の商品があります。「商品検索」で色番・容量を確認してください。"
+        : "JAN " + raw + " は未登録です。「商品検索」で探すか、仮登録してください。";
       return;
     }
     const item = hits[0],
@@ -957,7 +965,7 @@ scan.recordTally = async function (text, manual = false) {
     let row = d.rows.find((x) => x.code === item.code);
     if (!row) {
       const ids = C.groupIds(S.view, item.code, d.place, d.tier);
-      const prior = groupRows(item.code).filter(g => g.place === d.place && g.tier === d.tier);
+      const prior = groupRows(item.code).filter(g => g.place === d.place && (g.tier === d.tier || !g.tier || !d.tier));
       if (prior.length) interruptFrames();
       if (
         prior.length &&
@@ -1111,7 +1119,7 @@ SCREENS.employeeTasks = () => {
         .filter((e) => e.kind === "unknown")
         .map(
           (e) =>
-            `<p>${esc(e.janRaw || "JANなし")} ${esc(e.memo)}・${esc(C.placeLabel(C.location(e.place, e.tier)))} ${num(e.qty)}個<button class="btn sec sm" data-act="resolveUnknown" data-id="${esc(e.id)}">商品へ紐付け／除外</button></p>`,
+            `<p>${esc(e.janRaw || "JANなし")} ${esc(e.memo)}・${esc(C.placeLabel(C.location(e.place, e.tier)))}・${esc(S.users[e.userId] || e.userId)} ${num(e.qty)}個<button class="btn sec sm" data-act="resolveUnknown" data-id="${esc(e.id)}">商品へ紐付け／除外</button></p>`,
         )
         .join("") || "<p>ありません。</p>"
     }</div>`;
@@ -1243,7 +1251,7 @@ Object.assign(ACT, {
   },
   pickSearch: (d) => {
     const i = S.index.byCode.get(d.code);
-    if (i) return openQty(i, d.place, "search");
+    if (i) return openQty(i, d.place, "search", cur().params.janRaw);
   },
   employeeScan: (d) => scan.open(d.place),
   scan: (d) => scan.open(d.place),
@@ -1252,7 +1260,7 @@ Object.assign(ACT, {
       place: d.place,
       tier: EMP.tier(d.place),
     }),
-  unknownNoJan: (d) => openUnknown("", d.place, "search"),
+  unknownNoJan: (d) => openUnknown(cur().params.janRaw || "", d.place, "search"),
   releasePlace: async (d, button) => {
     if (button.disabled || !EMP.owns(d.place)) return;
     button.disabled = true;
@@ -1300,7 +1308,9 @@ Object.assign(ACT, {
     if (
       !(await confirmYes(
         "現物の確認と提出",
-        "棚の奥・上・足元も確認し、記録していない商品は残っていませんか？",
+        (d.place !== STOCK && S.index.list.some(i => i.inScope && i.shelf === d.place && C.isCounted(i,S.view) && !C.isCounted(i,S.view,d.place))
+          ? "他の棚だけに記録がある対象品があります。この棚にもあれば戻って追加してください。 " : "") +
+          "棚の奥・上・足元を確認しましたか？　途中で交代するときは「担当を外す」を使います。",
         "確認して提出",
       ))
     )
@@ -1378,11 +1388,14 @@ Object.assign(ACT, {
     const code = x.value === "対象外" ? null : x.value;
     const i = code && S.index.byCode.get(code);
     if (code && !i) return toast("商品コードが見つかりません", "error");
+    const expectedIds = code ? C.groupIds(S.view, code, e.place, e.tier) : [];
+    const placeName = C.placeLabel(C.location(e.place, e.tier));
+    const existing = code && S.view.byKey.get(code + "|" + C.location(e.place, e.tier));
     if (
       !(await confirmYes(
         "紐付け内容の確認",
         code
-          ? `${i.name} に ${e.qty} ${i.unit} を加えます。同じ現物を既に登録していないことを確認してください。`
+          ? `${placeName}で${S.users[e.userId] || e.userId}が仮登録した ${e.qty} ${i.unit} を「${i.name}」へ加えます。この場所は ${existing?.qty ?? 0} → ${(existing?.qty ?? 0) + e.qty} ${i.unit}。同じ現物を既に記録している場合は戻ってください。`
           : "この発見記録を対象外とします。",
         "確認した",
       ))
@@ -1403,7 +1416,7 @@ Object.assign(ACT, {
       (await employeeAction("unknownResolve", {
         entryId: d.id,
         code,
-        expectedIds: C.groupIds(S.view, code, e.place, e.tier),
+        expectedIds,
         reason: why.value,
       }))
     ) {

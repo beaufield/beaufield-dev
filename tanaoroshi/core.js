@@ -148,16 +148,19 @@
       const a = byKey.get(k) || { qty: 0, n: 0, pending: false };
       a.qty += e.qty; a.n += 1; a.pending = a.pending || e.pending;
       byKey.set(k, a);
-      const c = byCode.get(e.code) || { total: 0, n: 0, places: {}, pending: false };
+      const c = byCode.get(e.code) || { total: 0, n: 0, places: {}, shelves: new Map(), pending: false };
       c.total += e.qty; c.n += 1; c.places[loc] = (c.places[loc] || 0) + e.qty; c.pending = c.pending || e.pending;
+      c.shelves.set(e.place, (c.shelves.get(e.place) || 0) + e.qty);
       byCode.set(e.code, c);
     }
     return { active, byKey, byCode };
   }
 
   // 「済」は商品コードに計数記録があること。棚全体の現物確認は提出で扱う。
-  function isCounted(item, view) {
-    return view.byCode.has(item.code);
+  function isCounted(item, view, shelf) {
+    // 同じ棚の段指定・全表示をまとめる。0個の実地確認も棚の記録に含む。
+    const count = view.byCode.get(item.code);
+    return shelf === undefined ? !!count : !!count?.shelves.has(shelf);
   }
 
   // 棚ごとの進捗 {total, counted}
@@ -166,7 +169,7 @@
     for (const it of index.list) {
       if (it.shelf !== shelf || !it.inScope) continue;
       total++;
-      if (isCounted(it, view)) counted++;
+      if (isCounted(it, view, shelf)) counted++;
     }
     return { total, counted };
   }

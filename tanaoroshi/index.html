@@ -7,7 +7,7 @@
 <meta name="robots" content="noindex">
 <title>棚卸し</title>
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" integrity="sha384-c9d8RFSL+u3exBOJ4Yp3HUJXS4znl9f+z66d1y54ig+ea249SpqR+w1wyvXz/lk+" crossorigin="anonymous" defer></script>
-<script src="core.js?rev=5c702ef8d7c0"></script>
+<script src="core.js?rev=11f1bda8bbbd"></script>
 <style>
   :root {
     --primary: #C9A96E; --primary-dark: #A87C3E; --header-bg: #1C1C1E;
@@ -247,6 +247,7 @@
     <button type="button" id="scanTorch" class="hidden">ライト</button>
     <button type="button" id="scanZoom" class="hidden">2倍</button>
     <button type="button" id="scanManual">JANを手入力</button>
+    <button type="button" id="scanSearch">商品検索</button>
   </div>
 </div>
 <div id="toast"></div>
@@ -256,7 +257,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.9.1';
+const APP_VERSION = 'v0.10.0';
 const DISCONTINUE_REQUEST = '廃番変更依頼';
 const requestsDiscontinue = e => e.kind === 'item' && e.qty === 0 && (e.memo || '').split('\n').includes(DISCONTINUE_REQUEST);
 const C = window.StCore;
@@ -577,17 +578,37 @@ async function loadSession(active, offline) {
     S.index = C.buildItems(r.items); S.shelves = parseShelves(r.shelves); S.session = r.session;
     kvPut('items', { sessionId: active.sessionId, role: S.me.role, items: r.items, shelves: r.shelves }).catch(() => {});
   };
-  if (haveCache) { fetchItems().then(() => { rebuildView(); render(); }).catch(() => {}); }
-  else await fetchItems();
+  if (haveCache) {
+    // 写しを先に表示し、最新の商品と担当状況を取得順に適用する。
+    renderLight();
+    await fetchItems().catch(() => {});
+  } else await fetchItems();
   await fetchState(S.seq === 0);
 }
-async function fetchState(full) {
-  if (!S.session) return;
-  const s0 = S.session.sessionId;
+let stateReadQueue = Promise.resolve(), waitingRead = null;
+function fetchState(full) {
+  const id = sid();
+  if (!id) return Promise.resolve();
+  // 定期更新・保存直後・棚を開いた時の取得を直列化。遅い応答で別端末の新しい数量を戻さない。
+  if (waitingRead?.id === id) {
+    waitingRead.full ||= full;
+    return waitingRead.done;
+  }
+  const job = {id, full};
+  waitingRead = job;
+  const result = stateReadQueue.then(() => {
+    if (waitingRead === job) waitingRead = null;
+    if (sid() === id) return readState(id, job.full);
+  });
+  stateReadQueue = result.catch(() => {});
+  job.done = result.then(ended => { if (ended && sid() === id) return onSessionEnded(); });
+  return job.done;
+}
+async function readState(s0, full) {
   const sentBefore = S.sent.length;  // この取得より前に送り終えた操作は、取得結果に反映済み
   const r = await rpc('st_get_state', { sessionId: s0, sinceSeq: full ? 0 : S.seq });
-  if (!r.success) { if (r.error === 'FORBIDDEN' || r.error === 'NOT_FOUND') await onSessionEnded(); return; }
   if (!S.session || S.session.sessionId !== s0) return;
+  if (!r.success) return r.error === 'FORBIDDEN' || r.error === 'NOT_FOUND';
   if (full) S.server = new Map();
   for (const row of r.entries) { const e = C.entryFromRow(row); S.server.set(e.id, e); }
   S.sent.splice(0, sentBefore);
@@ -595,17 +616,21 @@ async function fetchState(full) {
   // 対象品の採用・除外が別端末で行われたら、検索用の写しも更新する。
   if (S.itemVersion != null && r.itemVersion !== S.itemVersion) {
     const items = await rpc('st_get_items', { sessionId: s0 });
+    if (sid() !== s0) return;
     if (items.success) {
       S.index = C.buildItems(items.items);
       await kvPut('items', { sessionId: s0, role: S.me.role, items: items.items, shelves: items.shelves });
+      if (sid() !== s0) return;
     }
+    if (items.success) S.itemVersion = r.itemVersion;
+  } else {
+    S.itemVersion = r.itemVersion;
   }
-  S.itemVersion = r.itemVersion;
   S.employee = r.employee || S.employee; S.lastSyncAt = new Date().toISOString(); S.offline = false;
   S.session = r.session; S.shelves = mergeShelves(r.shelves);
   kvPut('state', { sessionId: s0, seq: S.seq, users: S.users, employee: S.employee, lastSyncAt: S.lastSyncAt, entries: [...S.server.values()] }).catch(() => {});
   rebuildView();
-  if (r.session.status !== 'counting') { await onSessionEnded(); return; }
+  if (r.session.status !== 'counting') return true;
   renderLight();
 }
 function mergeShelves(rows) {
@@ -791,11 +816,17 @@ function totals() {
   const inScope = S.shelves.filter(s => s.inScope);
   return { total, counted, shelves: inScope.length, done: inScope.filter(s => s.status === 'done').length };
 }
-function statusHtml(it) {
+function statusHtml(it, place) {
   // 進捗・提出と同じ商品コード単位で判定する。数量0の現物確認も計数済み。
   const all = S.view.byCode.get(it.code);
   let h = all ? `<div class="st-done">計数済み</div><div>合計 <b>${num(all.total)} ${esc(it.unit)}</b></div>`
     : '<div class="st-none">未計数</div>';
+  if (all && place !== undefined) {
+    h = (all.shelves.has(place)
+      ? `<div class="st-done">計数済み<br>この場所 ${num(all.shelves.get(place))} ${esc(it.unit)}</div>`
+      : '<div class="st-none">他の場所で計数済み<br>この場所は未確認</div>') +
+      `<div>全場所合計 ${num(all.total)} ${esc(it.unit)}</div>`;
+  }
   if (all?.pending) h += '<div class="st-pend">端末保存・送信待ち</div>';
   if (isAdmin() && S.pref.showBook) h += `<div class="st-other">帳簿 ${it.book == null ? '－' : num(it.book)}</div>`;
   return h;
@@ -1803,7 +1834,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => flush());
 window.addEventListener('beforeunload', e => { if (S.ops.length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
-<script src="employee.js?rev=0dbce2c7720b"></script>
+<script src="employee.js?rev=a57893db288a"></script>
 <script>boot();</script>
 </body>
 </html>
