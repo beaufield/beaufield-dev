@@ -7,7 +7,7 @@
 <meta name="robots" content="noindex">
 <title>棚卸し</title>
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" integrity="sha384-c9d8RFSL+u3exBOJ4Yp3HUJXS4znl9f+z66d1y54ig+ea249SpqR+w1wyvXz/lk+" crossorigin="anonymous" defer></script>
-<script src="core.js?rev=38c261835896"></script>
+<script src="core.js?rev=0f5b59231c22"></script>
 <style>
   :root {
     --primary: #C9A96E; --primary-dark: #A87C3E; --header-bg: #1C1C1E;
@@ -256,7 +256,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.8.0';
+const APP_VERSION = 'v0.9.0';
 const DISCONTINUE_REQUEST = '廃番変更依頼';
 const requestsDiscontinue = e => e.kind === 'item' && e.qty === 0 && (e.memo || '').split('\n').includes(DISCONTINUE_REQUEST);
 const C = window.StCore;
@@ -1286,7 +1286,7 @@ function loadJanEngine() {
   })().catch(() => { janEnginePromise = null; return null; });
   return janEnginePromise;
 }
-async function readJanFrame(engine, ctx, video, guide) {
+async function readJanFrame(engine, ctx, video, guide, tally = false) {
   // センサーの全幅を表示し、黒い余白を除いた映像の中央にガイドを描く。
   const rect = video.getBoundingClientRect();
   const scale = Math.min(rect.width / video.videoWidth, rect.height / video.videoHeight);
@@ -1298,16 +1298,28 @@ async function readJanFrame(engine, ctx, video, guide) {
   const x = (video.videoWidth - w) / 2, y = (video.videoHeight - h) / 2;
   const canvas = ctx.canvas;
   const width = Math.min(1600, Math.round(w)), height = Math.max(1, Math.round(h * width / w));
-  if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
-  ctx.drawImage(video, x, y, w, h, 0, 0, width, height);
+  // 同じフレームから再試行する。上下の余白で見つけた隣の箱は中央位置で除外する。
+  const padding = tally ? Math.floor(Math.min(y * width / w, height * .35)) : 0;
+  const fullHeight = height + padding * 2;
+  if (canvas.width !== width || canvas.height !== fullHeight) { canvas.width = width; canvas.height = fullHeight; }
+  ctx.drawImage(video, x, y - padding * w / width, w, h + 2 * padding * w / width, 0, 0, width, fullHeight);
   const options = { formats: ['EAN-13','EAN-8','UPC-A'], tryHarder: true, maxNumberOfSymbols: 4 };
   const decode = async (left, top, dw, dh) => {
     const hits = await engine.readBarcodes(ctx.getImageData(left, top, dw, dh), options);
-    return hits.filter(hit => C.eanCheckOk(hit.text)).map(hit => hit.text);
+    const valid = hits.filter(hit => C.eanCheckOk(hit.text));
+    if (tally && valid.length === 1) {
+      const {topLeft, topRight, bottomLeft, bottomRight} = valid[0].position;
+      const cx = left + (topLeft.x + topRight.x + bottomLeft.x + bottomRight.x) / 4;
+      const cy = top + (topLeft.y + topRight.y + bottomLeft.y + bottomRight.y) / 4;
+      if (Math.abs(cx - width / 2) > width * .39 || Math.abs(cy - fullHeight / 2) > height * .40) return [];
+    }
+    return valid.map(hit => hit.text);
   };
-  const codes = await decode(0, 0, width, height);
+  const codes = await decode(0, padding, width, height);
   if (codes.length) return codes;
-  return decode(Math.floor(width * .10), Math.floor(height * .25), Math.max(1,Math.floor(width * .80)), Math.max(1,Math.floor(height * .50)));
+  const center = await decode(Math.floor(width * .10), padding + Math.floor(height * .25), Math.max(1,Math.floor(width * .80)), Math.max(1,Math.floor(height * .50)));
+  if (center.length || !padding) return center;
+  return decode(0, 0, width, fullHeight);
 }
 function cameraCallbacks(reader, product) {
   let engine, guide, busy = false, lastFrame = -Infinity;
@@ -1369,7 +1381,7 @@ function cameraCallbacks(reader, product) {
         $('scanBox').appendChild(guide); $('scanBox').classList.add('jan-reading');
       }
       const moved = tally && motion(video);
-      const codes = await readJanFrame(engine, ctx, video, guide);
+      const codes = await readJanFrame(engine, ctx, video, guide, tally);
       if (!current() || scan.mode !== mode || scan.userPaused || scan.paused || scan.inspecting || scan.frameEpoch !== epoch) return;
       if (tally) {
         scan.tallyFrame(codes, moved, lastFrame);
@@ -1758,7 +1770,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => flush());
 window.addEventListener('beforeunload', e => { if (S.ops.length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
-<script src="employee.js?rev=8fcf8607fe3a"></script>
+<script src="employee.js?rev=7dcc1db960e8"></script>
 <script>boot();</script>
 </body>
 </html>

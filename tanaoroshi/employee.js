@@ -503,6 +503,8 @@ const trialIntervals = [600, 1000, 1400];
 const tallyInterval = () => trialIntervals.includes(S.pref.tallyInterval) ? S.pref.tallyInterval : 1000;
 function interruptFrames(settleMs = 0) {
   scan.frameEpoch = (scan.frameEpoch || 0) + 1;
+  scan.feedbackAt = -Infinity;
+  if (!scan.multiple) { scan.readState = ""; scan.readCode = ""; }
   scan.settleUntil = performance.now() + settleMs;
   scan.liveGate?.interrupt();
   scan.trial?.gates.forEach(g => g.interrupt());
@@ -511,26 +513,60 @@ function newTrial() {
   return { gates: trialIntervals.map(ms => new C.TallyGate(ms)), counts: [0,0,0], events: [],
     started: null, ended: null, lastName: "" };
 }
+// 試験では認識と加算を別々に記録し、読取に詰まった理由を後から確認できる。
+function showReadState(state, item, now) {
+  const code = item?.code || "";
+  if (scan.readState === state && scan.readCode === code) return;
+  scan.readState = state;
+  scan.readCode = code;
+  const trial = scan.mode === "trial" && scan.trial;
+  if (trial && trial.started != null && trial.ended == null)
+    trial.events.push([Math.round(now - trial.started), "", "", code, state]);
+  renderScanner();
+}
+function readFeedback() {
+  const name = S.index.byCode.get(scan.readCode)?.name || "";
+  if (scan.readState === "JAN認識") return ["ready", "バーコードを認識 · 確認中", name];
+  if (scan.readState === "同じJANを検出中") return ["ready", "同じJANを検出中", "次の箱に移るか、数量入力を選んでください。"];
+  if (scan.readState === "加算済みのJAN") return ["ready", "このJANは加算済みです", name + "　次の箱に移ってください。"];
+  if (scan.readState === "箱の入替を確認中") return ["ready", "次の箱を確認中", name + "　枠の中央で少し止めてください。"];
+  if (scan.readState === "今回の加算") return ["ready", "1個追加しました", name];
+  if (scan.readState === "商品照合不可") return ["error", "商品を特定できません", "商品マスターのJANを確認してください。"];
+  return ["ready", "バーコードを探しています", "次の箱のバーコードを枠の中央へ。"];
+}
 scan.tallyFrame = function(codes, moved, now) {
   if (!this.active || this.userPaused || this.paused || this.inspecting || EMP.busy || document.hidden ||
       now < this.settleUntil || (this.mode !== "tally" && this.mode !== "trial")) return;
   const multiple = codes.length > 1;
   if (this.multiple !== multiple) { this.multiple = multiple; renderScanner(); }
-  if (multiple) { interruptFrames(); return; }
+  if (multiple) { interruptFrames(); showReadState("複数のバーコード", null, now); return; }
   const raw = codes[0] || "";
   const jan = C.eanCheckOk(raw) ? C.janKey(raw) : "";
   if (jan) this.visibleJan = jan;
+  const gate = this.mode === "trial" ? this.trial.gates[trialIntervals.indexOf(tallyInterval())] : this.liveGate;
+  const hits = jan && S.index.byJan.get(jan);
+  const item = hits?.length === 1 ? hits[0] : null;
+  if (jan && (!item || jan !== gate.lastJan)) {
+    showReadState(item ? "JAN認識" : "商品照合不可", item, now);
+  } else if (now - (this.feedbackAt ?? -Infinity) >= 650) {
+    const state = !jan ? "未認識" : moved || now - gate.movedAt <= 2000 ? "箱の入替を確認中" : this.confirmedJan === jan ? "加算済みのJAN" : "同じJANを検出中";
+    showReadState(state, item, now);
+  }
   if (this.mode === "trial") {
     const trial = this.trial;
     if (!trial || trial.started == null || trial.ended != null) return;
-    const hits = jan && S.index.byJan.get(jan);
     let changed = false;
     trial.gates.forEach((gate, i) => {
       if (!gate.observe(jan, moved, now) || hits?.length !== 1) return;
       trial.counts[i]++;
       trial.lastName = hits[0].name;
-      trial.events.push([Math.round(now - trial.started), trialIntervals[i], trial.counts[i], hits[0].code]);
-      if (trialIntervals[i] === tallyInterval()) beep(true);
+      trial.events.push([Math.round(now - trial.started), trialIntervals[i], trial.counts[i], hits[0].code, "加算"]);
+      if (trialIntervals[i] === tallyInterval()) {
+        this.confirmedJan = jan;
+        this.feedbackAt = now;
+        showReadState("今回の加算", item, now);
+        beep(true);
+      }
       changed = true;
     });
     if (changed) renderScanner();
@@ -599,6 +635,7 @@ async function openScanner(place, tier, mode) {
   const lastRow = mode === "tally" && EMP.draft?.rows.find(r => r.code === lastCode);
   scan.visibleJan = "";
   scan.liveGate = new C.TallyGate(tallyInterval(), lastRow ? C.janKey(lastRow.janRaw) : "");
+  scan.confirmedJan = scan.liveGate.lastJan;
   scan.trial = null;
   scan.added = false;
   interruptFrames();
@@ -627,15 +664,15 @@ function scannerStatus() {
     if (scan.multiple) return ["pause", "間隔テスト · バーコードを1本だけ枠に", "棚の数量には入りません。"];
     if (t.started == null) return ["pause", "間隔テスト · 棚の数量には入りません", "同じ20個で3通りの間隔を同時に比べます。"];
     if (scan.userPaused) return ["pause", "試験終了 · " + ((t.ended - t.started)/1000).toFixed(1) + "秒", "実物の個数と比べてください。結果CSVに各読取の時刻が入ります。"];
-    return ["ready", "試験中 · 棚の数量には入りません", t.lastName || "最初の商品をかざしてください。"];
+    const [state, title, hint] = readFeedback();
+    return [state, "試験中 · " + title, hint];
   }
   if (scan.userPaused) return ["pause", "カメラの読取を停止中", "かざしても読み取りません。「読取を再開」を押すと続けられます。"];
   if (scan.multiple) return ["pause", "複数のバーコードが見えています", "数える商品のバーコード1本だけを枠に入れてください。"];
   if (scan.notice) return ["error", scan.notice, "次の商品をかざすか、同じ商品を再入力するには「JANを手入力」を押してください。"];
   if (scan.savedCount && performance.now() < scan.savedUntil) return ["ready", scan.savedCount + "個を端末に保存しました",
     "続けるときは次の商品をかざしてください。"];
-  if (scan.mode === "tally" && scan.added && !scan.noRead)
-    return ["ready", "1個追加しました", "次の箱に移ってください。同じJANは箱を入れ替え、枠内で少し止めます。"];
+  if (scan.mode === "tally" && !scan.paused && !scan.noRead) return readFeedback();
   if (scan.paused) return ["pause", "読み取った商品を確認中", "数量を入力するか、入力画面を閉じてください。"];
   if (scan.mode === "key" && scan.lastQuantityJan)
     return ["ready", "次の商品をかざしてください", "同じJANを続けて読むときは、一度バーコードを枠から外してください。"];
@@ -704,6 +741,7 @@ async function selectScanMode(mode) {
   const fromTrial = scan.mode === "trial";
   if (mode === "key" && !(await commitBeforeLeaving())) return;
   const previousJan = scan.visibleJan || scan.lastQuantityJan;
+  scan.confirmedJan = "";
   scan.mode = mode;
   scan.lastQuantityJan = "";
   scan.paused = false;
@@ -731,6 +769,7 @@ $("trialRun").onclick = () => {
   if (!scan.userPaused) return stopTrial();
   scan.trial = newTrial();
   scan.trial.started = performance.now();
+  scan.confirmedJan = "";
   scan.userPaused = false;
   interruptFrames();
   renderScanner();
@@ -743,8 +782,8 @@ $("tallyInterval").onchange = e => {
 $("trialExport").onclick = () => {
   const t = scan.trial;
   if (!t || t.ended == null) return;
-  const rows = [["経過ミリ秒","同一JAN間隔ミリ秒","加算後の個数","商品コード"], ...t.events];
-  trialIntervals.forEach((ms,i) => rows.push([Math.round(t.ended - t.started),ms,t.counts[i],"試験終了"]));
+  const rows = [["経過ミリ秒","同一JAN間隔ミリ秒","加算後の個数","商品コード","読取状態"], ...t.events];
+  trialIntervals.forEach((ms,i) => rows.push([Math.round(t.ended - t.started),ms,t.counts[i],"試験終了","終了"]));
   download("連続読取_間隔テスト.csv", C.toCsv(rows));
 };
 $("tallyNext").onclick = () => {
@@ -954,7 +993,9 @@ scan.recordTally = async function (text, manual = false) {
     d.ops.push({ code: item.code });
     await persistDraft(d);
     this.added = true;
-    this.liveGate.acceptedAt = performance.now();
+    this.confirmedJan = C.janKey(raw);
+    this.liveGate.acceptedAt = this.feedbackAt = performance.now();
+    showReadState("今回の加算", item, this.feedbackAt);
     beep(true);
   } catch (e) {
     beep(false);

@@ -226,16 +226,38 @@
       this.interval = interval;
       this.lastJan = lastJan;
       this.acceptedAt = -Infinity;
+      this.needsRest = false;
       this.interrupt();
     }
     interrupt() {
       this.previousAt = -Infinity;
       this.movedAt = -Infinity;
       this.candidate = '';
+      this.newJan = '';
+      this.misses = 0;
     }
     observe(jan, moved, now) {
       if (now - this.previousAt > 900) { this.interrupt(); moved = false; }
       this.previousAt = now;
+      // 新しいJANは直近3観測のうち2回を照合する。別JANを挟んだ一致は使わない。
+      if (jan && jan !== this.lastJan) {
+        this.candidate = '';
+        if (this.newJan !== jan || now - this.firstSeen > 550) {
+          this.newJan = jan;
+          this.firstSeen = now;
+          this.firstMoved = moved;
+          this.misses = 0;
+          return false;
+        }
+        if (now - this.firstSeen < 90) return false;
+        this.lastJan = jan;
+        this.acceptedAt = now;
+        this.needsRest = moved || this.firstMoved;
+        this.interrupt();
+        this.previousAt = now;
+        return true;
+      }
+      if (jan || ++this.misses > 1) this.newJan = '';
       if (moved) {
         this.movedAt = now;
         this.candidate = '';
@@ -246,6 +268,12 @@
         return false;
       }
       if (now - this.candidateAt < 90) return false;
+      // 移動中に新商品を拾った直後の同じ動きは、次の箱の交換に使わない。
+      if (this.needsRest) {
+        this.needsRest = false;
+        this.movedAt = -Infinity;
+        return false;
+      }
       if (jan === this.lastJan && (now - this.acceptedAt < this.interval || now - this.movedAt > 2000)) return false;
       this.lastJan = jan;
       this.acceptedAt = now;
