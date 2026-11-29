@@ -374,6 +374,8 @@
     color: var(--primary);
   }
   .loan-fields { border: 0; min-width: 0; padding: 0; margin: 0; }
+  #product-fields:disabled { pointer-events: none; }
+  .product-action + .product-action { margin-top: 8px; }
   .loan-action:active:not(:disabled) { filter: brightness(0.8); }
   .loan-action:focus-visible { outline: 3px solid var(--primary-dark); outline-offset: 3px; }
   .loan-action:disabled { opacity: 0.7; cursor: wait; }
@@ -668,7 +670,7 @@
 
 <script>
 // ========== APP VERSION ==========
-const APP_VERSION = 'v1.18.0';
+const APP_VERSION = 'v1.19.0';
 const PORTAL_URL  = 'https://beaufield.github.io/beaufield-dev/';
 
 // ========== DATA STORE ==========
@@ -1043,6 +1045,7 @@ let pendingImages = {}; // { reg: [img0,img1,img2], loan: img, edit: [img0,img1,
 let clearedSlots  = {}; // edit用: { 0:true, 1:true, 2:true } 削除済みスロット追跡
 let registrationSaving = false;
 const pendingLoanRequests = new Map();
+const pendingProductRegistrations = new Map();
 const confirmedLoanIds = new Map();
 const labelPrintBatches = new Map();
 
@@ -1556,6 +1559,10 @@ function handleManualLabel() {
 
 function handleScannedLabel(labelId) {
   stopScanner();
+  if (readPendingProduct_(labelId)) {
+    navigate('registerForm', {recoverLabelId: labelId});
+    return;
+  }
   const matches = db.devices.filter(d => String(d.labelId || '').trim().toUpperCase() === labelId);
   if (matches.length > 1) {
     navigate('devices', { search: labelId });
@@ -1631,6 +1638,7 @@ function renderDeviceDetail() {
       ${[device.imageUrl, device.imageUrl2, device.imageUrl3].filter(Boolean).map((url, i) => `<a href="${htmlEscape(safeImageUrl(url))}" target="_blank" rel="noopener" style="display:inline-block;margin-top:8px;margin-right:6px;padding:8px 14px;background:var(--bg-card);border:1px solid var(--border);border-radius:8px;font-size:14px;color:var(--text-main);text-decoration:none;">📷 画像${htmlEscape(i+1)}</a>`).join('')}
     </div>
 
+    ${viewData.productRegistration ? renderProductRegistrationResult_(device) : ''}
     ${confirmed ? renderLoanResult_(device, confirmed) : ''}
     ${pendingTypes.length ? `<div class="card loan-pending">
       <p id="loan-pending-detail" style="margin-bottom:8px;">前回の登録結果を確認できます。</p>
@@ -1890,15 +1898,68 @@ async function submitReturn(deviceId) {
 }
 
 // ========== REGISTER FORM ==========
+const PRODUCT_IMAGE_KEYS = ['imageUrl', 'imageUrl2', 'imageUrl3'];
+
+function productLabelId_(labelId) {
+  return String(labelId || '').trim().toUpperCase();
+}
+
+function productRegistrationPrefix_() {
+  return 'lending_pending_product_' + encodeURIComponent(currentUser.user_id) + ':';
+}
+
+function readPendingProduct_(labelId) {
+  const key = productRegistrationPrefix_() + labelId;
+  if (pendingProductRegistrations.has(key)) return pendingProductRegistrations.get(key);
+  try {
+    const pending = JSON.parse(sessionStorage.getItem(key) || 'null');
+    if (pending?.labelId === labelId && pending.device?.labelId === labelId && pending.device.name) return pending;
+  } catch (e) {}
+  return null;
+}
+
+function pendingProductList_() {
+  const prefix = productRegistrationPrefix_();
+  const keys = new Set(pendingProductRegistrations.keys());
+  try {
+    for (let i = 0; i < sessionStorage.length; i++) keys.add(sessionStorage.key(i));
+  } catch (e) {}
+  return [...keys].filter(key => key?.startsWith(prefix)).map(key => readPendingProduct_(key.slice(prefix.length))).filter(Boolean);
+}
+
+function rememberPendingProduct_(pending) {
+  const key = productRegistrationPrefix_() + pending.labelId;
+  pendingProductRegistrations.set(key, pending);
+  // 登録の送信前に写真のURLと入力を保存する。画像ファイルは保存しない。
+  try { sessionStorage.setItem(key, JSON.stringify(pending)); } catch (e) {}
+}
+
+function clearPendingProduct_(labelId) {
+  const key = productRegistrationPrefix_() + labelId;
+  pendingProductRegistrations.delete(key);
+  try { sessionStorage.removeItem(key); } catch (e) {}
+}
+
+function renderProductRegistrationResult_(device) {
+  const photoCount = PRODUCT_IMAGE_KEYS.filter(key => device[key]).length;
+  const note = viewData.productRegistration === 'different'
+    ? '<p>前回の入力と現在の登録内容に違いがあります。このラベルの商品情報を確認してください。</p>' : '';
+  return `<section class="card loan-result" aria-labelledby="product-result-title">
+    <div class="card-header"><h2 class="card-title" id="product-result-title" tabindex="-1">商品登録済み</h2></div>
+    <p>${htmlEscape(device.labelId)} ・ ${htmlEscape(device.name)}${photoCount ? ' ・ 写真 ' + photoCount + '枚' : ''}</p>
+    ${note}
+  </section>`;
+}
+
 function labelControlHtml_(preselected) {
-  const usedLabels = new Set(db.devices.map(d => String(d.labelId || '').trim().toUpperCase()));
+  const usedLabels = new Set(db.devices.map(d => productLabelId_(d.labelId)));
   const availableLabels = (db.labels || []).filter(l => String(l.status || '').trim() === '印刷済' &&
-    !l.deviceId && !usedLabels.has(String(l.labelId || '').trim().toUpperCase()));
+    !l.deviceId && !usedLabels.has(productLabelId_(l.labelId)));
   // スキャンしたラベルが選べない理由を、その場で示す（印刷済みにし忘れ・他の機器で使用中など）。
   let notice = '';
-  const pre = String(preselected || '').trim().toUpperCase();
-  if (pre && !availableLabels.some(l => String(l.labelId || '').trim().toUpperCase() === pre)) {
-    const label = (db.labels || []).find(l => String(l.labelId || '').trim().toUpperCase() === pre);
+  const pre = productLabelId_(preselected);
+  if (pre && !availableLabels.some(l => productLabelId_(l.labelId) === pre)) {
+    const label = (db.labels || []).find(l => productLabelId_(l.labelId) === pre);
     const reason = !label ? 'ラベル管理に登録されていません'
       : usedLabels.has(pre) || label.deviceId || String(label.status || '').trim() === '割当済' ? 'すでに別の商品に使われています'
       : String(label.status || '').trim() === '未印刷' ? '「未印刷」のままです。設定 → ラベル管理で「印刷済み」にしてから登録してください'
@@ -1908,7 +1969,7 @@ function labelControlHtml_(preselected) {
   return notice + (availableLabels.length > 0
     ? `<select class="form-select" id="f-labelid">
         <option value="">ラベルを選択してください</option>
-        ${availableLabels.map(l => `<option value="${htmlEscape(l.labelId)}" ${htmlEscape(l.labelId === preselected ? 'selected' : '')}>${htmlEscape(l.labelId)}</option>`).join('')}
+        ${availableLabels.map(l => `<option value="${htmlEscape(l.labelId)}" ${productLabelId_(l.labelId) === pre ? 'selected' : ''}>${htmlEscape(l.labelId)}</option>`).join('')}
       </select>`
     : `<div style="padding:12px 14px;border:1.5px solid var(--border);border-radius:10px;font-size:14px;color:var(--text-sub);background:white;">使用可能なラベルがありません。ラベル管理から発行してください。</div><input type="hidden" id="f-labelid" value="">`);
 }
@@ -1923,6 +1984,8 @@ function refreshLabelOptions_() {
 
 function renderRegisterForm() {
   const preselected = viewData.labelId || ''; // スキャン画面から渡されたLabelID
+  const pending = viewData.recoverLabelId ? readPendingProduct_(viewData.recoverLabelId) : null;
+  const pendingList = pending ? [] : pendingProductList_();
 
   return `
   <div class="header">
@@ -1931,6 +1994,13 @@ function renderRegisterForm() {
     <div></div>
   </div>
   <div class="content">
+    ${pending ? renderProductRegistrationRecovery_(pending) : `
+    ${pendingList.length ? `<div class="card loan-pending">
+      <p style="margin-bottom:8px;">前回の登録結果を確認できます。</p>
+      ${pendingList.map(item => `<button class="btn btn-outline loan-action product-action"
+        onclick="openProductRegistrationRecovery_(${htmlEscape(JSON.stringify(item.labelId))})">${htmlEscape(item.labelId)}の登録結果を確認</button>`).join('')}
+    </div>` : ''}
+    <fieldset class="loan-fields" id="product-fields">
     <div class="form-section">
       <div class="form-label">LabelID <span class="required">*</span></div>
       <div id="labelid-control">${labelControlHtml_(preselected)}</div>
@@ -1971,8 +2041,26 @@ function renderRegisterForm() {
       <div class="form-label">画像 <span style="color:var(--text-sub);font-weight:400;">(任意・最大3枚)</span></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">${renderImageSlots('reg', [])}</div>
     </div>
+    </fieldset>
     <p id="registration-error" role="alert"></p>
-    <button class="btn btn-primary" onclick="submitRegister()">商品を登録する</button>
+    <p id="product-status" role="status"></p>
+    <button class="btn btn-primary loan-action product-action" onclick="submitRegister(this)">商品を登録する</button>
+    <button class="btn btn-outline loan-action product-action" onclick="checkProductRegistration_(this)">選んだラベルの登録状況を確認</button>`}
+  </div>`;
+}
+
+function renderProductRegistrationRecovery_(pending) {
+  const photoCount = PRODUCT_IMAGE_KEYS.filter(key => pending.device[key]).length;
+  const mayRetry = viewData.retryProductLabel === pending.labelId;
+  return `<div class="card loan-pending">
+    <strong>${htmlEscape(pending.labelId)} ・ ${htmlEscape(pending.device.name)}</strong>
+    ${photoCount ? `<p>送信済みの写真 ${photoCount}枚</p>` : ''}
+    <p id="product-status" role="status" style="margin:8px 0;">${mayRetry
+      ? 'このラベルの商品登録はまだ見つかりません。同じ内容で再試行できます。'
+      : '登録結果が未確認です。このラベル番号で確認できます。'}</p>
+    <p id="registration-error" role="alert"></p>
+    <button class="btn btn-primary loan-action product-action" onclick="checkProductRegistration_(this)">前回の登録結果を確認</button>
+    ${mayRetry ? `<button class="btn btn-outline loan-action product-action" onclick="retryProductRegistration_(this)">同じ内容で再試行</button>` : ''}
   </div>`;
 }
 
@@ -2159,6 +2247,7 @@ async function uploadPendingImage(type, index) {
   if (slot.url) return slot.url;
   const { dataUrl, mimeType } = slot.photo;
   try {
+    if (type === 'reg') requireProductSession_();
     const res = await apiPost('uploadImage', { base64: dataUrl.split(',')[1], mimeType });
     const url = res.result?.imageUrl;
     if (!url || !/^https:\/\//i.test(url)) throw new Error('CONNECTION_ERROR');
@@ -2216,10 +2305,86 @@ async function saveNewMakerIfNeeded(selectId, inputId) {
   return name;
 }
 
-async function submitRegister() {
-  if (registrationSaving) return;
-  if (!ensureSessionForSave_()) return;
-  const labelId = document.getElementById('f-labelid').value.trim().toUpperCase();
+function requireProductSession_() {
+  if (!currentUser || _getBfSession()?.user_id !== currentUser.user_id) throw new Error('SESSION_INVALID');
+}
+
+function readyForProductAction_() {
+  if (registrationSaving || currentView !== 'registerForm') return false;
+  try { requireProductSession_(); return true; }
+  catch (e) { showRegistrationError(e); return false; }
+}
+
+function beginProductAction_(button, label) {
+  const controls = [...document.querySelectorAll('#app button:not(:disabled), #product-fields:not(:disabled)')];
+  const original = button.textContent;
+  beginRegistration({overlay: false});
+  controls.forEach(control => { control.disabled = true; });
+  button.textContent = label;
+  document.getElementById('product-status').textContent = '';
+  return () => {
+    endRegistration();
+    controls.forEach(control => { control.disabled = false; });
+    button.textContent = original;
+  };
+}
+
+function openProductRegistrationRecovery_(labelId) {
+  viewData.recoverLabelId = labelId;
+  viewData.retryProductLabel = '';
+  render();
+  document.querySelector('.product-action')?.focus({preventScroll: true});
+}
+
+function selectedProductLabel_() {
+  return viewData.recoverLabelId || productLabelId_(document.getElementById('f-labelid')?.value);
+}
+
+function openRegisteredProduct_(labelId, device, different = false) {
+  clearPendingProduct_(labelId);
+  const saved = normalizeDB_({devices: [device]}).devices[0];
+  const index = db.devices.findIndex(item => item.id === saved.id);
+  if (index === -1) db.devices.push(saved);
+  else db.devices[index] = saved;
+  const labels = db.labels.filter(item => productLabelId_(item.labelId) === labelId);
+  if (labels.length === 1) Object.assign(labels[0], {status: '割当済', deviceId: saved.id});
+  pendingImages.reg = [null, null, null];
+  saveDBCache();
+  currentView = 'home';
+  viewData = {};
+  viewStack = [];
+  navigate('deviceDetail', {deviceId: saved.id, productRegistration: different ? 'different' : 'confirmed'});
+  document.getElementById('product-result-title')?.focus({preventScroll: true});
+}
+
+async function savePendingProduct_(pending) {
+  requireProductSession_();
+  const {result} = await apiPost('registerDevice', pending);
+  if (!result?.device?.id || productLabelId_(result.device.labelId) !== pending.labelId) {
+    throw new Error('CONNECTION_ERROR');
+  }
+  return result.device;
+}
+
+function showUnconfirmedProduct_(pending, error) {
+  openProductRegistrationRecovery_(pending.labelId);
+  const code = error.message;
+  if (['SESSION_INVALID', 'AUTH_UNAVAILABLE', 'FORBIDDEN', 'SCHEMA_MISMATCH'].includes(code)) {
+    showRegistrationError(error);
+  } else {
+    const message = code === 'LABEL_UNAVAILABLE' ? 'ラベルの使用状況が変わっています。前回の登録結果を確認してください。'
+      : '登録結果を確認できませんでした。通信を確認してから、前回の登録結果を確認してください。';
+    document.getElementById('registration-error').textContent = message;
+  }
+}
+
+async function submitRegister(button) {
+  if (!readyForProductAction_()) return;
+  const labelId = selectedProductLabel_();
+  if (labelId && readPendingProduct_(labelId)) {
+    openProductRegistrationRecovery_(labelId);
+    return;
+  }
   const name = document.getElementById('f-name').value.trim();
   const type = document.getElementById('f-type').value;
   const makerDue = document.getElementById('f-maker-due').value;
@@ -2227,13 +2392,16 @@ async function submitRegister() {
 
   if (!labelId) { showToast('使用可能なラベルを選択してください', 'error'); return; }
   if (!name) { showToast('商品名を入力してください', 'error'); return; }
-  if (db.devices.find(d => d.labelId === labelId)) {
-    showToast('このLabelIDはすでに使用されています', 'error'); return;
+  if (db.devices.some(d => productLabelId_(d.labelId) === labelId)) {
+    await checkProductRegistration_(button);
+    return;
   }
 
-  beginRegistration();
+  const finish = beginProductAction_(button, pendingImages.reg?.some(Boolean) ? '写真を送信中…' : '商品を登録中…');
+  let pending, saved, error;
   try {
     const imageUrls = await uploadPendingImages('reg');
+    requireProductSession_();
     const maker = await saveNewMakerIfNeeded('f-maker', 'f-maker-new');
 
     const newDevice = {
@@ -2245,29 +2413,91 @@ async function submitRegister() {
       createdAt: today(),
     };
 
-    if (imageUrls[0]) newDevice.imageUrl  = imageUrls[0];
-    if (imageUrls[1]) newDevice.imageUrl2 = imageUrls[1];
-    if (imageUrls[2]) newDevice.imageUrl3 = imageUrls[2];
+    PRODUCT_IMAGE_KEYS.forEach((key, i) => { if (imageUrls[i]) newDevice[key] = imageUrls[i]; });
 
-    // saveDevice + assignLabel を1回のGASコールで処理（通信往復を削減）
-    const result = await apiPost('registerDevice', { device: newDevice, labelId });
-    const serverDevice = result.result?.device;
-    if (!serverDevice?.id) throw new Error('CONNECTION_ERROR');
-    if (!db.devices.some(device => String(device.id) === String(serverDevice.id))) db.devices.push(serverDevice);
-    const label = db.labels.find(item => item.labelId === labelId);
-    if (label) Object.assign(label, { status: '割当済', deviceId: serverDevice.id });
-    pendingImages['reg'] = [null, null, null];
-    saveDBCache();
-    showToast('商品を登録しました ✓', 'success');
-    currentView = 'home';
-    viewData = {};
-    viewStack = [];
-    navigate('deviceDetail', { deviceId: serverDevice.id });
-  } catch(e) {
-    showRegistrationError(e);
+    requireProductSession_();
+    pending = {device: newDevice, labelId};
+    rememberPendingProduct_(pending);
+    button.textContent = '商品を登録中…';
+    saved = await savePendingProduct_(pending);
+  } catch (e) {
+    error = e;
   } finally {
-    endRegistration();
+    finish();
   }
+  if (saved) openRegisteredProduct_(labelId, saved);
+  else if (pending) showUnconfirmedProduct_(pending, error);
+  else if (error) showRegistrationError(error);
+}
+
+async function checkProductRegistration_(button) {
+  if (!readyForProductAction_()) return;
+  const labelId = selectedProductLabel_();
+  if (!labelId) { showRegistrationError(new Error('確認するラベルを選択してください。')); return; }
+  const pending = readPendingProduct_(labelId);
+  const recovering = viewData.recoverLabelId === labelId;
+  viewData.retryProductLabel = '';
+  const finish = beginProductAction_(button, '登録結果を確認中…');
+  let registered, available, error;
+  try {
+    const data = await apiGet();
+    if (!Array.isArray(data?.devices) || !Array.isArray(data.labels)) throw new Error('CONNECTION_ERROR');
+    const latest = normalizeDB_(data);
+    const devices = latest.devices.filter(device => productLabelId_(device.labelId) === labelId);
+    const labels = latest.labels.filter(label => productLabelId_(label.labelId) === labelId);
+    const label = labels[0];
+    const status = String(label?.status || '').trim();
+
+    // 機器とラベルの紐付けを確かめ、重複ラベルや読取り途中の状態では再送を案内しない。
+    db = latest;
+    lastDBLoadAt = Date.now();
+    saveDBCache();
+    if (devices.length === 1 && labels.length === 1 && status === '割当済' &&
+        devices[0].id && String(label.deviceId) === String(devices[0].id)) {
+      registered = devices[0];
+    }
+    available = devices.length === 0 && labels.length === 1 && status === '印刷済' && !label.deviceId;
+  } catch (e) {
+    error = e;
+  } finally {
+    finish();
+  }
+  if (registered) {
+    const fields = ['name', 'type', 'maker', 'notes', 'makerReturnDueDate', ...PRODUCT_IMAGE_KEYS];
+    const different = pending && fields.some(key => String(registered[key] || '') !== String(pending.device[key] || ''));
+    openRegisteredProduct_(labelId, registered, different);
+    return;
+  }
+  if (recovering || (pending && available)) {
+    if (available) {
+      viewData.recoverLabelId = labelId;
+      viewData.retryProductLabel = labelId;
+    }
+    render();
+  }
+  if (error) {
+    if (['SESSION_INVALID', 'AUTH_UNAVAILABLE', 'FORBIDDEN'].includes(error.message)) showRegistrationError(error);
+    else document.getElementById('registration-error').textContent = '登録状況を取得できませんでした。通信を確認してもう一度照会してください。';
+  } else if (!available) {
+    document.getElementById('registration-error').textContent = `${labelId}の割当状況を確認できません。再試行する前に、商品一覧とラベルの状態を照合してください。`;
+  } else if (!pending) {
+    document.getElementById('product-status').textContent = `${labelId}の商品登録はまだ見つかりません。`;
+  }
+}
+
+async function retryProductRegistration_(button) {
+  if (!readyForProductAction_()) return;
+  const labelId = viewData.recoverLabelId;
+  const pending = labelId ? readPendingProduct_(labelId) : null;
+  if (!pending || viewData.retryProductLabel !== labelId) return;
+  viewData.retryProductLabel = '';
+  const finish = beginProductAction_(button, '商品を登録中…');
+  let saved, error;
+  try { saved = await savePendingProduct_(pending); }
+  catch (e) { error = e; }
+  finally { finish(); }
+  if (saved) openRegisteredProduct_(labelId, saved);
+  else showUnconfirmedProduct_(pending, error);
 }
 
 // ========== EDIT DEVICE ==========
