@@ -7,7 +7,7 @@
 <meta name="robots" content="noindex">
 <title>棚卸し</title>
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" integrity="sha384-c9d8RFSL+u3exBOJ4Yp3HUJXS4znl9f+z66d1y54ig+ea249SpqR+w1wyvXz/lk+" crossorigin="anonymous" defer></script>
-<script src="core.js?rev=0f5b59231c22"></script>
+<script src="core.js?rev=5c702ef8d7c0"></script>
 <style>
   :root {
     --primary: #C9A96E; --primary-dark: #A87C3E; --header-bg: #1C1C1E;
@@ -256,7 +256,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.9.0';
+const APP_VERSION = 'v0.9.1';
 const DISCONTINUE_REQUEST = '廃番変更依頼';
 const requestsDiscontinue = e => e.kind === 'item' && e.qty === 0 && (e.memo || '').split('\n').includes(DISCONTINUE_REQUEST);
 const C = window.StCore;
@@ -1286,7 +1286,7 @@ function loadJanEngine() {
   })().catch(() => { janEnginePromise = null; return null; });
   return janEnginePromise;
 }
-async function readJanFrame(engine, ctx, video, guide, tally = false) {
+async function readJanFrame(engine, ctx, video, guide, tally = false, onCenter) {
   // センサーの全幅を表示し、黒い余白を除いた映像の中央にガイドを描く。
   const rect = video.getBoundingClientRect();
   const scale = Math.min(rect.width / video.videoWidth, rect.height / video.videoHeight);
@@ -1312,6 +1312,8 @@ async function readJanFrame(engine, ctx, video, guide, tally = false) {
       const cx = left + (topLeft.x + topRight.x + bottomLeft.x + bottomRight.x) / 4;
       const cy = top + (topLeft.y + topRight.y + bottomLeft.y + bottomRight.y) / 4;
       if (Math.abs(cx - width / 2) > width * .39 || Math.abs(cy - fullHeight / 2) > height * .40) return [];
+      onCenter?.({x: (x + cx * w / width) / video.videoWidth,
+        y: (y + (cy - padding) * w / width) / video.videoHeight});
     }
     return valid.map(hit => hit.text);
   };
@@ -1328,6 +1330,35 @@ function cameraCallbacks(reader, product) {
   thumb.width = 320; thumb.height = 128;
   const small = thumb.getContext('2d', {willReadFrequently:true});
   if (small) small.imageSmoothingQuality = 'high';
+  // 枠から出入りする同一JANの箱を区別するため、カメラ全体の移動量も測る。
+  const scene = document.createElement('canvas');
+  scene.width = 48; scene.height = 64;
+  const sceneCtx = scene.getContext('2d', {willReadFrequently:true});
+  if (sceneCtx) sceneCtx.imageSmoothingQuality = 'high';
+  let lastScene, sceneEpoch, sceneTime;
+  function measurePan(video, epoch, now) {
+    if (!sceneCtx) return null;
+    sceneCtx.drawImage(video, 0, 0, 48, 64);
+    const rgba = sceneCtx.getImageData(0, 0, 48, 64).data;
+    const gray = new Uint8Array(48*64);
+    for (let i = 0; i < gray.length; i++) gray[i] = (rgba[i*4] + 2*rgba[i*4+1] + rgba[i*4+2]) / 4;
+    // バー1本ごとのちらつきを均し、箱とラベル全体の移動を拾う。
+    const blurred = new Uint8Array(gray);
+    for (let y=1; y<63; y++) for (let x=1; x<47; x++) {
+      const i=y*48+x;
+      blurred[i]=(gray[i]*4+gray[i-1]*2+gray[i+1]*2+gray[i-48]*2+gray[i+48]*2+
+        gray[i-49]+gray[i-47]+gray[i+47]+gray[i+49])/16;
+    }
+    const pan = sceneEpoch === epoch && now - sceneTime <= 900 ? C.sceneShift(lastScene, blurred) : null;
+    let lightest = 0, darkest = 255;
+    for (let y=28; y<36; y++) for (let x=12; x<36; x++) {
+      const shade = gray[y*48+x];
+      lightest = Math.max(lightest, shade);
+      darkest = Math.min(darkest, shade);
+    }
+    lastScene = blurred; sceneEpoch = epoch; sceneTime = now;
+    return {pan, empty: lightest - darkest < 30};
+  }
   let previous = null, previousEpoch;
   function motion(video) {
     if (!small || !video?.videoWidth) return false;
@@ -1381,10 +1412,12 @@ function cameraCallbacks(reader, product) {
         $('scanBox').appendChild(guide); $('scanBox').classList.add('jan-reading');
       }
       const moved = tally && motion(video);
-      const codes = await readJanFrame(engine, ctx, video, guide, tally);
+      const sceneMotion = tally ? measurePan(video, epoch, lastFrame) : null;
+      let center;
+      const codes = await readJanFrame(engine, ctx, video, guide, tally, point => { center = point; });
       if (!current() || scan.mode !== mode || scan.userPaused || scan.paused || scan.inspecting || scan.frameEpoch !== epoch) return;
       if (tally) {
-        scan.tallyFrame(codes, moved, lastFrame);
+        scan.tallyFrame(codes, moved, lastFrame, {...sceneMotion, center});
         return;
       }
       if (codes.length > 1) {
@@ -1770,7 +1803,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => flush());
 window.addEventListener('beforeunload', e => { if (S.ops.length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
-<script src="employee.js?rev=7dcc1db960e8"></script>
+<script src="employee.js?rev=0dbce2c7720b"></script>
 <script>boot();</script>
 </body>
 </html>

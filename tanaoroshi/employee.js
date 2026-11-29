@@ -528,18 +528,27 @@ function readFeedback() {
   const name = S.index.byCode.get(scan.readCode)?.name || "";
   if (scan.readState === "JAN認識") return ["ready", "バーコードを認識 · 確認中", name];
   if (scan.readState === "同じJANを検出中") return ["ready", "同じJANを検出中", "次の箱に移るか、数量入力を選んでください。"];
-  if (scan.readState === "加算済みのJAN") return ["ready", "このJANは加算済みです", name + "　次の箱に移ってください。"];
+  if (scan.readState === "加算済みのJAN") return ["ready", "この箱は加算済みです", name + "　次の箱のバーコードを枠の中央へ。"];
   if (scan.readState === "箱の入替を確認中") return ["ready", "次の箱を確認中", name + "　枠の中央で少し止めてください。"];
   if (scan.readState === "今回の加算") return ["ready", "1個追加しました", name];
   if (scan.readState === "商品照合不可") return ["error", "商品を特定できません", "商品マスターのJANを確認してください。"];
   return ["ready", "バーコードを探しています", "次の箱のバーコードを枠の中央へ。"];
 }
-scan.tallyFrame = function(codes, moved, now) {
+scan.tallyFrame = function(codes, moved, now, frame) {
   if (!this.active || this.userPaused || this.paused || this.inspecting || EMP.busy || document.hidden ||
       now < this.settleUntil || (this.mode !== "tally" && this.mode !== "trial")) return;
   const multiple = codes.length > 1;
   if (this.multiple !== multiple) { this.multiple = multiple; renderScanner(); }
-  if (multiple) { interruptFrames(); showReadState("複数のバーコード", null, now); return; }
+  if (multiple) {
+    // 2枚の間を通過中は加算しない。箱の移動だけを追跡して、中央が1枚になるのを待つ。
+    const gates = this.mode === "trial" ? this.trial.gates : [this.liveGate];
+    for (const gate of gates) {
+      gate.newJan = "";
+      gate.observe("", moved, now, frame);
+    }
+    showReadState("複数のバーコード", null, now);
+    return;
+  }
   const raw = codes[0] || "";
   const jan = C.eanCheckOk(raw) ? C.janKey(raw) : "";
   if (jan) this.visibleJan = jan;
@@ -549,7 +558,8 @@ scan.tallyFrame = function(codes, moved, now) {
   if (jan && (!item || jan !== gate.lastJan)) {
     showReadState(item ? "JAN認識" : "商品照合不可", item, now);
   } else if (now - (this.feedbackAt ?? -Infinity) >= 650) {
-    const state = !jan ? "未認識" : moved || now - gate.movedAt <= 2000 ? "箱の入替を確認中" : this.confirmedJan === jan ? "加算済みのJAN" : "同じJANを検出中";
+    const checking = frame?.center && gate.anchor ? gate.nextBoxAt != null : moved || now - gate.movedAt <= 2000;
+    const state = !jan ? "未認識" : checking ? "箱の入替を確認中" : this.confirmedJan === jan ? "加算済みのJAN" : "同じJANを検出中";
     showReadState(state, item, now);
   }
   if (this.mode === "trial") {
@@ -557,7 +567,7 @@ scan.tallyFrame = function(codes, moved, now) {
     if (!trial || trial.started == null || trial.ended != null) return;
     let changed = false;
     trial.gates.forEach((gate, i) => {
-      if (!gate.observe(jan, moved, now) || hits?.length !== 1) return;
+      if (!gate.observe(jan, moved, now, frame) || hits?.length !== 1) return;
       trial.counts[i]++;
       trial.lastName = hits[0].name;
       trial.events.push([Math.round(now - trial.started), trialIntervals[i], trial.counts[i], hits[0].code, "加算"]);
@@ -572,7 +582,7 @@ scan.tallyFrame = function(codes, moved, now) {
     if (changed) renderScanner();
     return;
   }
-  if (this.liveGate.observe(jan, moved, now)) return this.recordTally(raw);
+  if (this.liveGate.observe(jan, moved, now, frame)) return this.recordTally(raw);
   if (!jan) this.onMiss();
   else {
     this.readySince = now;

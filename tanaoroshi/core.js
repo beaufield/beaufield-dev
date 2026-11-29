@@ -220,6 +220,35 @@
     return changed >= before.length * 0.24;
   }
 
+  // 中央の模様が次フレームのどこへ動いたかを縮小画像で照合する。
+  // 明るさの一様な変化・模様のない面・一致の弱い画像は移動の根拠にしない。
+  function sceneShift(before, after) {
+    if (!before) return null;
+    let best = Infinity, dx = 0, dy = 0;
+    const cost = (x, y) => {
+      let sum = 0, squares = 0, n = 0;
+      for (let j = 20; j < 44; j += 2) {
+        for (let i = 14; i < 34; i += 2) {
+          const d = before[j*48+i] - after[(j+y)*48+i+x];
+          sum += d; squares += d*d; n++;
+        }
+      }
+      return squares/n - (sum/n)**2;
+    };
+    // 同点の反復模様では小さい移動を優先する。
+    const consider = (x,y) => {
+      const score = cost(x,y) + (x*x+y*y)*0.15;
+      if (score < best) { best = score; dx = x; dy = y; }
+    };
+    for (let y = -20; y <= 20; y += 2)
+      for (let x = -14; x <= 14; x += 2) consider(x,y);
+    const bx = dx, by = dy;
+    for (let y = Math.max(-20,by-2); y <= Math.min(20,by+2); y++)
+      for (let x = Math.max(-14,bx-2); x <= Math.min(14,bx+2); x++) consider(x,y);
+    if (best > 750) return null;
+    return {x: dx/48, y: dy/64};
+  }
+
   // 同じ現物の静止中はタイマーだけで再加算しない。試験・実計数で共用する。
   class TallyGate {
     constructor(interval, lastJan = '') {
@@ -230,15 +259,67 @@
       this.interrupt();
     }
     interrupt() {
+      this.anchor = null;
+      this.nextBoxAt = null;
+      this.lostAt = -Infinity;
+      this.panAt = -Infinity;
+      this.removedSince = null;
+      this.returnedAt = -Infinity;
       this.previousAt = -Infinity;
       this.movedAt = -Infinity;
       this.candidate = '';
       this.newJan = '';
       this.misses = 0;
     }
-    observe(jan, moved, now) {
-      if (now - this.previousAt > 900) { this.interrupt(); moved = false; }
+    accept(jan, now, center, needsRest = false) {
+      this.interrupt();
+      this.lastJan = jan;
+      this.acceptedAt = this.previousAt = now;
+      this.needsRest = needsRest;
+      this.anchor = center ? {...center} : null;
+      return true;
+    }
+    observe(jan, moved, now, frame) {
+      if (now - this.previousAt > 900) {
+        this.interrupt();
+        moved = false;
+        if (frame) frame = {center:frame.center};
+      }
       this.previousAt = now;
+      // 保存した箱の位置を追跡し、読めたJANがその箱から離れていれば次の箱と判定。
+      // 現物を動かして交換する従来の検出は、追跡が途切れた場合にも使用する。
+      const center = frame?.center;
+      const following = Boolean(this.anchor && frame?.pan);
+      // 手で箱を外して次の箱を同じ位置に置く場合も、消失と戻りの両方を確認する。
+      if (frame?.empty && !jan) {
+        if (this.removedSince == null) this.removedSince = now;
+      } else {
+        if (this.removedSince != null && now - this.removedSince >= 350 && moved) this.returnedAt = now;
+        this.removedSince = null;
+      }
+      if (frame && !jan && moved) this.lostAt = now;
+      if (frame?.pan && (Math.abs(frame.pan.x) >= 0.14 || Math.abs(frame.pan.y) >= 0.12)) this.panAt = now;
+      // 速い移動で追跡が切れた場合は、大きな移動とJANの消失が近接した時だけ再読を許す。
+      const crossed = Math.abs(this.lostAt - this.panAt) <= 375 &&
+        now - Math.min(this.lostAt, this.panAt) <= 1600;
+      if (!frame?.pan) this.anchor = null;
+      if (this.anchor) {
+        this.anchor.x += frame.pan.x;
+        this.anchor.y += frame.pan.y;
+      }
+      const separated = this.anchor && center &&
+        (Math.abs(center.x-this.anchor.x) > 0.48 || Math.abs(center.y-this.anchor.y) > 0.20);
+      if (jan && jan === this.lastJan && center && (separated || crossed || now - this.returnedAt <= 1400)) {
+        if (this.nextBoxAt == null) this.nextBoxAt = now;
+        if (now - this.nextBoxAt >= 90 && now - this.acceptedAt >= this.interval)
+          return this.accept(jan, now, center);
+      } else {
+        this.nextBoxAt = null;
+        // 同じ印字を捉えている間は実測位置で補正し、小さなずれの蓄積を防ぐ。
+        if (jan === this.lastJan && center && (!this.anchor ||
+            (Math.abs(center.x-this.anchor.x) < 0.12 && Math.abs(center.y-this.anchor.y) < 0.075)))
+          this.anchor = {...center};
+      }
       // 新しいJANは直近3観測のうち2回を照合する。別JANを挟んだ一致は使わない。
       if (jan && jan !== this.lastJan) {
         this.candidate = '';
@@ -250,12 +331,7 @@
           return false;
         }
         if (now - this.firstSeen < 90) return false;
-        this.lastJan = jan;
-        this.acceptedAt = now;
-        this.needsRest = moved || this.firstMoved;
-        this.interrupt();
-        this.previousAt = now;
-        return true;
+        return this.accept(jan, now, center, moved || this.firstMoved);
       }
       if (jan || ++this.misses > 1) this.newJan = '';
       if (moved) {
@@ -274,11 +350,10 @@
         this.movedAt = -Infinity;
         return false;
       }
+      // 同じ印字の位置を追えている間は、手の揺れだけで再加算しない。
+      if (following && center) return false;
       if (jan === this.lastJan && (now - this.acceptedAt < this.interval || now - this.movedAt > 2000)) return false;
-      this.lastJan = jan;
-      this.acceptedAt = now;
-      this.movedAt = -Infinity;
-      return true;
+      return this.accept(jan, now, center);
     }
   }
 
@@ -295,7 +370,7 @@
   }
 
   return {
-    frameMoved, TallyGate, STOCK, location, groupIds, digits, janKey, eanCheckOk, normSearch, buildItems, lookupJan, searchItems, entryFromRow,
+    frameMoved, sceneShift, TallyGate, STOCK, location, groupIds, digits, janKey, eanCheckOk, normSearch, buildItems, lookupJan, searchItems, entryFromRow,
     computeView, isCounted, shelfProgress, needsDiffCheck, toCsv, uuid, shelfLabel, placeLabel, fmtJst, jstDate,
   };
 });
