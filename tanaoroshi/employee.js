@@ -2,38 +2,16 @@
 // 社員利用版。既存の認証・IndexedDB・通信再送を使い、場所と操作の意図を明示する。
 const EMP = {
   assignment: (place) => S.employee.assignments.find((a) => a.place === place),
-  tier: (place, item) =>
-    place === STOCK
-      ? ""
-      : cur().params.tier != null
-        ? cur().params.tier
-        : item
-          ? item.tier
-          : "",
-  mode: () => cur().params.countMode || "key",
+  owns: (place) => {
+    const a = EMP.assignment(place);
+    return !!a && !a.submitted && a.userId === S.me.userId && a.deviceId === S.deviceId;
+  },
+  tier: (place) => place === STOCK ? "" : (cur().params.tier || ""),
   draft: null,
   busy: false,
   draftKey: () => "tally:" + sid() + ":" + S.me.userId,
-  verified: new Set(),
 };
 const recountStatus = { open: '再カウント待ち', counted: '管理者の確認待ち', adopted: '採用済み', dismissed: '確認済み（初回を維持）' };
-const workLocationKey = (place, tier) =>
-  sid() + "|" + place + "|" + tier + "|" + (EMP.assignment(place)?.epoch || 0);
-async function confirmWorkLocation(place, tier) {
-  const key = workLocationKey(place, tier);
-  if (EMP.verified.has(key)) return true;
-  if (
-    !(await confirmYes(
-      "棚札と場所を確認",
-      C.placeLabel(C.location(place, tier)) +
-        " の現物を数えます。棚札と一致していますか？",
-      "一致している",
-    ))
-  )
-    return false;
-  EMP.verified.add(key);
-  return true;
-}
 const originalSaveEntry = saveEntry;
 saveEntry = (o) => {
   const tier = o.tier != null ? o.tier : EMP.tier(o.place);
@@ -93,14 +71,7 @@ async function reloadEmployee() {
   await fetchState(true);
 }
 async function ensureClaim(place) {
-  let a = EMP.assignment(place);
-  if (
-    a &&
-    !a.submitted &&
-    a.userId === S.me.userId &&
-    a.deviceId === S.deviceId
-  )
-    return true;
+  if (EMP.owns(place)) return true;
   if (S.offline || navigator.onLine === false) {
     toast("担当を開始・交代するときは通信が必要です", "error");
     return false;
@@ -118,6 +89,11 @@ async function ensureClaim(place) {
   if (!r) return false;
   await fetchState(false);
   return true;
+}
+function requireClaim(place) {
+  if (EMP.owns(place)) return true;
+  toast("棚画面の上にある「この場所を担当する」から担当を開始してください。", "error");
+  return false;
 }
 function groupRows(code) {
   const groups = new Map();
@@ -178,26 +154,29 @@ function sharedHtml(item, place, tier, controls = false) {
 function workControls(place) {
   const a = EMP.assignment(place);
   const ti = EMP.tier(place);
-  return `<div class="card"><h2>${esc(C.placeLabel(C.location(place, ti)))}</h2><p>${a ? `${esc(a.name)}・${a.submitted ? "提出済み" : "作業中"}` : "担当者はまだ決まっていません"}</p>
-    ${place !== STOCK ? `<label>今数える段（棚札の末尾3桁）<input type="text" id="workTier" inputmode="numeric" maxlength="3" value="${esc(ti)}" placeholder="例 001"></label><button class="btn sec" data-act="scanLocation" data-place="${esc(place)}">棚札QRで場所を確認</button>` : ""}
-    <label>数え方<select id="countMode"><option value="key">数量キー入力（基本）</option><option value="tally">1個ずつ連続スキャン</option></select></label>
-    <p class="muted">${EMP.mode() === "tally" ? "1個読むごとに計数済み側へ動かし、「次の1個」を押してください。" : "商品を1回読んで、その場所の数量を入力します。"}</p>
-    ${!a || a.submitted || a.userId !== S.me.userId || a.deviceId !== S.deviceId ? `<button class="btn sec" data-act="claimPlace" data-place="${esc(place)}">${a && a.submitted ? "この場所を再開して数える" : "この場所を担当して数える"}</button>` : ""}</div>`;
+  const own = EMP.owns(place);
+  const canClaim = !a || (a.submitted && (isAdmin() || (a.userId === S.me.userId && a.deviceId === S.deviceId)));
+  const status = a ? `${esc(a.name)}・${a.submitted ? "提出済み" : "作業中"}` : "担当者はまだ決まっていません";
+  const claim = canClaim
+    ? `<p>ここで担当を開始すると、商品を数えられます。</p>
+      <button class="btn pri" data-act="claimPlace" data-place="${esc(place)}">${a?.submitted ? "この場所の計数を再開する" : "この場所を担当する"}</button>`
+    : "";
+  const tier = place !== STOCK
+    ? `<details class="work-stage"${ti ? " open" : ""}><summary>段を記録する（任意）${ti ? " · " + esc(ti) + "段" : ""}</summary><label>棚札の末尾3桁
+      <input type="text" id="workTier" inputmode="numeric" maxlength="3" value="${esc(ti)}" placeholder="例 001"></label>
+      <button class="btn sec" data-act="scanLocation" data-place="${esc(place)}">棚札QRを読む</button></details>`
+    : "";
+  const count = `<section class="work-stage"><h3>2. 商品を数える</h3>
+    <p>この場所で見つけた商品を数えます。商品一覧から選ぶか、バーコードを読んで数量を入力できます。</p></section>`;
+  return `<div class="card"><section class="work-stage"><h3>1. 担当を決める</h3><p>${status}</p>${own ? "" : claim}</section>
+    ${own ? tier + count : ""}</div>`;
 }
 function bindWorkControls(place) {
-  const m = $("countMode");
-  if (m) {
-    m.value = EMP.mode();
-    m.onchange = () => {
-      cur().params.countMode = m.value;
-      render();
-    };
-  }
   const t = $("workTier");
   if (t)
     t.onchange = () => {
       const value = t.value.trim();
-      if (!/^\d{3}$/.test(value))
+      if (value && !/^\d{3}$/.test(value))
         return toast("段は棚札と同じ3桁で入力してください", "error");
       cur().params.tier = value;
       render();
@@ -221,9 +200,6 @@ SCREENS.places = () => {
   );
 };
 SCREENS.shelf = ({ shelf }) => {
-  if (cur().params.tier == null)
-    cur().params.tier =
-      S.index.list.find((i) => i.shelf === shelf && i.inScope)?.tier || "";
   const tier = EMP.tier(shelf);
   const found = new Set(
     [...S.view.active.values()]
@@ -232,11 +208,12 @@ SCREENS.shelf = ({ shelf }) => {
   );
   const items = S.index.list.filter(
     (i) =>
-      (i.shelf === shelf && i.tier === tier && i.inScope) || found.has(i.code),
+      (i.shelf === shelf && i.inScope && (!tier || i.tier === tier)) || found.has(i.code),
   );
   const p = shelfStats(shelf);
+  const own = EMP.owns(shelf);
   $("main").innerHTML =
-    workControls(shelf) +
+    workControls(shelf) + (own ?
     `<div class="list">${
       items
         .map(
@@ -258,21 +235,26 @@ SCREENS.shelf = ({ shelf }) => {
         )
         .join("") ||
       '<div class="row">この段の一覧には商品がありません。現物があれば検索して追加してください。</div>'
-    }</div>`;
+    }</div>` : "");
   setChrome(
     `${C.shelfLabel(shelf)}　済 ${p.counted}／${p.total}`,
-    `<button class="btn dark" data-act="employeeScan" data-place="${esc(shelf)}">読取</button><button class="btn sec" data-act="search" data-place="${esc(shelf)}">一覧にない商品を追加</button><button class="btn pri" data-act="submitPlace" data-place="${esc(shelf)}">棚を提出</button>`,
+    own ? `<button class="btn dark" data-act="employeeScan" data-place="${esc(shelf)}">商品バーコードを読む</button><button class="btn sec" data-act="search" data-place="${esc(shelf)}">一覧にない商品を追加</button><button class="btn pri" data-act="submitPlace" data-place="${esc(shelf)}">棚を提出</button>` : "",
   );
   bindWorkControls(shelf);
 };
 const originalStock = SCREENS.stock;
 SCREENS.stock = () => {
+  if (!EMP.owns(STOCK)) {
+    $("main").innerHTML = workControls(STOCK);
+    setChrome("ストック");
+    return;
+  }
   originalStock();
   $("main").insertAdjacentHTML("afterbegin", workControls(STOCK));
   bindWorkControls(STOCK);
   setChrome(
     "ストック",
-    `<button class="btn dark" data-act="employeeScan" data-place="${STOCK}">読取</button><button class="btn sec" data-act="search" data-place="${STOCK}">検索して追加</button><button class="btn pri" data-act="submitPlace" data-place="${STOCK}">ストックを提出</button>`,
+    `<button class="btn dark" data-act="employeeScan" data-place="${STOCK}">商品バーコードを読む</button><button class="btn sec" data-act="search" data-place="${STOCK}">検索して追加</button><button class="btn pri" data-act="submitPlace" data-place="${STOCK}">ストックを提出</button>`,
   );
 };
 SCREENS.search = ({ place }) => {
@@ -298,11 +280,8 @@ SCREENS.search = ({ place }) => {
 
 // キー入力。置換対象を同じ場所・段だけに限定し、保存後の結果も表示する。
 openQty = async (item, place, method, janRaw) => {
-  const tier = EMP.tier(place, item);
-  if (place !== STOCK && !/^\d{3}$/.test(tier))
-    return toast("先に棚札と同じ段を選んでください", "error");
-  if (!(await ensureClaim(place))) return;
-  if (!(await confirmWorkLocation(place, tier))) return;
+  const tier = EMP.tier(place);
+  if (!requireClaim(place)) return;
   if (recountFor(item.code, place, tier))
     return toast(
       "再カウントの確認中です。「再カウント」画面をご利用ください",
@@ -419,11 +398,8 @@ handleJan = async (raw, method, place) => {
 };
 const originalUnknown = openUnknown;
 openUnknown = async (raw, place, method) => {
-  if (!(await ensureClaim(place))) return;
+  if (!requireClaim(place)) return;
   const tier = EMP.tier(place);
-  if (place !== STOCK && !/^\d{3}$/.test(tier))
-    return toast("先に段を選んでください", "error");
-  if (!(await confirmWorkLocation(place, tier))) return;
   originalUnknown(raw, place, method);
   const h = $("sheetBody").querySelector(".q-name");
   if (h)
@@ -443,122 +419,222 @@ openUnknown = async (raw, place, method) => {
   };
 };
 
-// 連続スキャンは1個ごとに明示的に再開する。検出イベントの連発では増えない。
+// 数量入力と自動加算を同じ読取画面で切り替える。
 const originalScanOpen = scan.open.bind(scan),
   originalScanClose = scan.close.bind(scan),
   originalDecode = scan.onDecode.bind(scan),
   originalResume = scan.resume.bind(scan);
+const barcodeClearMs = 500;
+let switchingScanner = false;
+
 scan.open = async function (place) {
-  if (!(await ensureClaim(place))) return;
+  if (this.active || switchingScanner || !requireClaim(place)) return;
   const tier = EMP.tier(place);
-  if (place !== STOCK && !/^\d{3}$/.test(tier))
-    return toast("先に段を選んでください", "error");
-  if (!(await confirmWorkLocation(place, tier))) return;
-  this.mode = EMP.mode();
-  this.tier = tier;
-  $("scanManual").classList.remove("hidden");
-  let saved = await kvGet(EMP.draftKey());
-  if (saved && !saved.ops.length) {
-    await kvPut(EMP.draftKey(), null);
-    saved = null;
-  }
-  if (
-    saved &&
-    (saved.place !== place ||
-      saved.tier !== tier ||
-      saved.epoch !== EMP.assignment(place).epoch)
-  ) {
-    await ask(
-      "別の作業の読取下書きがあります",
-      C.placeLabel(C.location(saved.place, saved.tier)) +
-        " の下書きが残っています。元の場所で保存または確認してください。",
-      [{ key: "ok", label: "戻る" }],
-    );
-    return;
-  }
-  if (saved && this.mode !== "tally") {
-    toast(
-      "連続スキャンの下書きがあります。連続スキャンを選んで確認してください。",
-      "error",
-    );
-    return;
-  }
-  EMP.draft = saved || {
-    sessionId: sid(),
-    userId: S.me.userId,
-    place,
-    tier,
-    epoch: EMP.assignment(place).epoch,
-    rows: [],
-    ops: [],
-  };
-  if (!$("tallyControls"))
-    $("scanBox").insertAdjacentHTML(
-      "afterend",
-      '<div id="tallyControls" style="background:#fff;color:#111;padding:12px;max-height:40vh;overflow:auto"></div>',
-    );
-  await originalScanOpen(place);
-  drawTally();
-};
-function drawTally() {
-  const el = $("tallyControls");
-  if (!el) return;
-  el.classList.toggle("hidden", scan.mode !== "tally");
-  if (scan.mode !== "tally") return;
-  const d = EMP.draft;
-  $("scanLabel").textContent =
-    C.placeLabel(C.location(d.place, d.tier)) + "・1個ずつ連続スキャン";
-  el.innerHTML = `<b>今回 ${d.ops.length} 個を読取（まだ数量へ反映していません）</b><p>${d.ops.length ? esc(S.index.byCode.get(d.ops.at(-1).code)?.name || "") : "現物を1個ずつ読んで、計数済み側へ動かしてください。"}</p>
-    <p>状態：${scan.paused ? "停止中。現物を動かしてから次へ" : "次の1個を待っています"}</p>
-    <button class="btn dark" id="tallyNext">次の1個を読む</button><button class="btn sec" id="tallyPause">一時停止</button>
-    <button class="btn sec" id="tallyUndo" ${d.ops.length ? "" : "disabled"}>直前の1個を取消</button>
-    <details><summary>今回の読取一覧</summary>${d.rows.map((x) => `<p>${esc(S.index.byCode.get(x.code)?.name || x.code)}：${x.qty}</p>`).join("")}</details>
-    <button class="btn pri" id="tallySave" ${d.ops.length ? "" : "disabled"}>今回分を保存</button>`;
-  const lastItem = d.ops.length && S.index.byCode.get(d.ops.at(-1).code);
-  if (lastItem)
-    el.insertAdjacentHTML(
-      "beforeend",
-      `<details><summary>既存の登録者・場所を見る</summary>${sharedHtml(lastItem, d.place, d.tier)}</details>`,
-    );
-  $("tallyNext").onclick = () => {
-    if (EMP.busy) return;
-    scan.paused = false;
-    drawTally();
-  };
-  $("tallyPause").onclick = () => {
-    scan.paused = true;
-    drawTally();
-  };
-  $("tallyUndo").onclick = async () => {
-    if (EMP.busy) return;
-    const last = d.ops.at(-1);
-    if (!last) return;
-    EMP.busy = true;
-    try {
-      const copy = structuredClone(d);
-      copy.ops.pop();
-      const row = copy.rows.find((x) => x.code === last.code);
-      row.qty--;
-      if (!row.qty) copy.rows = copy.rows.filter((x) => x !== row);
-      await persistDraft(copy);
-      scan.paused = true;
-      drawTally();
-    } catch (e) {
-      toast(
-        "取消を端末に保存できませんでした。数量は変更していません。",
-        "error",
-      );
-    } finally {
-      EMP.busy = false;
+  switchingScanner = true;
+  try {
+    const saved = await kvGet(EMP.draftKey());
+    if (saved?.ops.length && (saved.place !== place || saved.tier !== tier ||
+        saved.epoch !== EMP.assignment(place).epoch)) {
+      const choice = await ask("前の場所に未保存の読取があります",
+        C.placeLabel(C.location(saved.place, saved.tier)) + " の " + saved.ops.length + " 個を先に確認してください。",
+        [{ key: "resume", label: "前の場所を開く", cls: "pri" }, { key: "back", label: "戻る" }]);
+      if (choice === "resume") go(saved.place === STOCK ? "stock" : "shelf", { shelf: saved.place, tier: saved.tier });
+      return;
     }
-  };
-  $("tallySave").onclick = saveTally;
+    EMP.draft = saved?.ops.length ? saved : {
+      sessionId: sid(), userId: S.me.userId, place, tier,
+      epoch: EMP.assignment(place).epoch, rows: [], ops: [],
+    };
+    const mode = EMP.draft.ops.length ? "tally" : "key";
+    await openScanner(place, tier, mode);
+  } catch {
+    toast("読取画面を開けませんでした。もう一度開いてください。", "error");
+  } finally {
+    switchingScanner = false;
+  }
+};
+
+async function openScanner(place, tier, mode) {
+  scan.mode = mode;
+  scan.tier = tier;
+  scan.userPaused = false;
+  scan.inspecting = false;
+  scan.waitingForClear = false;
+  scan.clearSince = null;
+  scan.notice = "";
+  scan.savedCount = 0;
+  scan.noRead = false;
+  scan.readySince = performance.now();
+  const opening = originalScanOpen(place);
+  renderScanner();
+  await opening;
+  if (scan.active) {
+    scan.readySince = performance.now();
+    renderScanner();
+  }
 }
+
+function scannerStatus() {
+  const location = scan.mode === "location";
+  if (scan.camera === "starting") return ["pause", "カメラを準備しています", "許可を求められたらカメラの使用を許可してください。"];
+  if (scan.camera === "error") return ["error", "カメラを使えません", location ? "閉じて棚札の数字を入力できます。" : "下の「JANを手入力」、または棚画面の商品一覧から続けられます。"];
+  if (location) return ["ready", "棚札QRを探しています", "棚札のQRを枠に合わせてください。"];
+  if (EMP.busy) return ["pause", "処理中", "読取内容を端末に記録しています。"];
+  if (scan.userPaused) return ["pause", "カメラの読取を停止中", "かざしても読み取りません。「読取を再開」を押すと続けられます。"];
+  if (scan.notice) return ["error", scan.notice, "商品を枠から外して再度かざすか、「JANを手入力」を使ってください。"];
+  if (scan.savedCount) return ["ready", scan.savedCount + "個を端末に保存しました",
+    scan.waitingForClear ? "商品を枠から外すと次の読み取りに進みます。" : "続けるときは次の商品をかざしてください。"];
+  if (scan.mode === "tally" && scan.waitingForClear)
+    return ["pause", scan.added ? "1個追加しました" : "バーコードを枠から外してください",
+      "枠が空くと、次の商品を自動で読み取れる状態になります。"];
+  if (scan.paused) return ["pause", "読み取った商品を確認中", "数量を入力するか、入力画面を閉じてください。"];
+  return ["ready", "バーコードを探しています",
+    scan.noRead ? "枠にバーコード1本を入れ、反射を避けて少し距離を変えてください。JAN手入力でも続けられます。"
+      : scan.mode === "tally" ? "1個ずつかざし、読めた商品を枠から外します。" : "商品を1回かざすと数量入力が開きます。"];
+}
+
+function renderScanner() {
+  if (!scan.active) return;
+  const location = scan.mode === "location";
+  const tally = scan.mode === "tally";
+  const [state, title, hint] = scannerStatus();
+  $("scanner").classList.toggle("tally", tally);
+  $("scanModes").classList.toggle("hidden", location);
+  $("scanManual").classList.toggle("hidden", location);
+  $("scanPlace").classList.toggle("hidden", location);
+  $("scanClose").disabled = EMP.busy;
+  $("scanLabel").textContent = C.placeLabel(C.location(scan.place, scan.tier)) + (location ? " · 棚札QR" : " · 商品読取");
+  $("scanState").textContent = title;
+  $("scanStatus").dataset.state = state;
+  $("scanInstruction").textContent = hint;
+  for (const [id, selected] of [["scanKeyMode", !tally], ["scanTallyMode", tally]]) {
+    $(id).setAttribute("aria-pressed", String(selected));
+    $(id).disabled = switchingScanner && scan.camera === "starting" || EMP.busy;
+  }
+  $("tallyControls").classList.toggle("hidden", !tally);
+  if (!tally) return;
+  const d = EMP.draft;
+  const last = S.index.byCode.get(d.ops.at(-1)?.code);
+  const row = last && d.rows.find(x => x.code === last.code);
+  $("tallySummary").textContent = last
+    ? last.name + "　" + row.qty + "個 ／ 未保存 " + d.ops.length + "個"
+    : "未保存 0個";
+  $("tallyNext").textContent = scan.userPaused ? "読取を再開" : "読取を止める";
+  $("tallyNext").disabled = EMP.busy || scan.camera !== "ready";
+  $("tallySave").textContent = d.ops.length + "個を保存";
+  for (const id of ["tallySave", "tallyUndo", "tallyList"]) $(id).disabled = EMP.busy || !d.ops.length;
+}
+
+async function commitBeforeLeaving() {
+  if (scan.mode !== "tally" || !EMP.draft?.ops.length) return true;
+  scan.inspecting = true;
+  try {
+    if (!(await confirmYes("未保存の " + EMP.draft.ops.length + " 個があります",
+      "保存して次の操作に進みます。", "保存して進む"))) return false;
+    return await saveTally();
+  } finally {
+    scan.inspecting = false;
+  }
+}
+
+async function selectScanMode(mode) {
+  if (EMP.busy || scan.inspecting || scan.mode === mode || scan.camera === "starting") return;
+  if (!(await commitBeforeLeaving())) return;
+  scan.mode = mode;
+  scan.paused = false;
+  scan.notice = "";
+  scan.savedCount = 0;
+  scan.userPaused = false;
+  // 切り替え直後は枠の中の現物を一度外してから読み取る。
+  scan.waitingForClear = mode === "tally";
+  scan.added = false;
+  scan.clearSince = null;
+  scan.readySince = performance.now();
+  scan.noRead = false;
+  renderScanner();
+}
+$("scanKeyMode").onclick = () => selectScanMode("key");
+$("scanTallyMode").onclick = () => selectScanMode("tally");
+$("tallyNext").onclick = () => {
+  scan.userPaused = !scan.userPaused;
+  if (!scan.userPaused) {
+    scan.readySince = performance.now();
+    scan.clearSince = null;
+  }
+  renderScanner();
+};
+$("scanPlace").onclick = async () => {
+  if (EMP.busy || scan.inspecting || !(await commitBeforeLeaving())) return;
+  scan.close();
+  if (S.stack.at(-2)?.name === "places") back();
+  else go("places");
+};
+$("scanClose").onclick = () => {
+  if (EMP.busy || scan.inspecting) return;
+  const n = scan.mode === "tally" ? EMP.draft?.ops.length : 0;
+  scan.close();
+  if (n) toast(n + "個の未保存分を端末に残しました。同じ場所で読取を開くと再開できます。");
+};
+$("tallyUndo").onclick = async () => {
+  const d = EMP.draft;
+  const last = d?.ops.at(-1);
+  if (EMP.busy || !last) return;
+  EMP.busy = true;
+  try {
+    const copy = structuredClone(d);
+    copy.ops.pop();
+    const row = copy.rows.find(x => x.code === last.code);
+    if (--row.qty === 0) copy.rows = copy.rows.filter(x => x.code !== last.code);
+    await persistDraft(copy);
+    scan.waitingForClear = true;
+    scan.added = false;
+    scan.clearSince = null;
+    scan.notice = "直前の1個を取り消しました";
+  } catch {
+    scan.notice = "取消を保存できませんでした";
+  } finally {
+    EMP.busy = false;
+    renderScanner();
+  }
+};
+$("tallyList").onclick = async () => {
+  if (EMP.busy || scan.inspecting) return;
+  scan.inspecting = true;
+  await ask("未保存の商品", EMP.draft.rows.map(x => (S.index.byCode.get(x.code)?.name || x.code) + " × " + x.qty).join("\n"),
+    [{ key: "back", label: "読取画面へ戻る" }]);
+  scan.inspecting = false;
+};
+$("tallySave").onclick = () => saveTally();
+$("scanManual").onclick = () => {
+  if (EMP.busy || scan.inspecting) return;
+  scan.paused = true;
+  renderScanner();
+  openManualJan(scan.place, code => {
+    if (scan.mode === "tally") {
+      scan.paused = false;
+      scan.onDecode(code, true);
+    } else handleJan(code, "manual_jan", scan.place);
+  });
+};
+scan.onMiss = function () {
+  if (!this.active || this.mode === "location" || this.inspecting || this.userPaused || EMP.busy) return;
+  const now = performance.now();
+  if (this.mode === "tally" && this.waitingForClear) {
+    this.clearSince ??= now;
+    if (now - this.clearSince < barcodeClearMs) return;
+    this.waitingForClear = false;
+    this.readySince = now;
+    renderScanner();
+  } else if (!this.noRead && !this.paused && now - this.readySince >= 4500) {
+    this.noRead = true;
+    renderScanner();
+  }
+};
 async function persistDraft(d) {
   await kvPut(EMP.draftKey(), d);
   EMP.draft = d;
 }
-scan.onDecode = async function (text) {
+scan.onDecode = async function (text, manual = false) {
   if (this.mode === "location") {
     if (this.paused || !this.active) return;
     this.paused = true;
@@ -566,59 +642,59 @@ scan.onDecode = async function (text) {
     const match = /^STLOC\|([^|]+)\|(\d{3})$/.exec(raw);
     const place = match ? match[1] : raw.slice(0, -3).replace(/-$/, ""),
       tier = match ? match[2] : raw.slice(-3);
-    if (place !== this.place || !/^\d{3}$/.test(tier)) {
+    if (!/^\d{3}$/.test(tier) || !S.shelves.some(s => s.inScope && s.shelf === place)) {
       beep(false);
       await ask(
-        "棚札が違います",
-        "選択中は " +
-          C.placeLabel(this.place) +
-          " です。正しい棚札を読んでください。",
+        "この棚札から場所を設定できません",
+        "今回の対象棚のQRを読むか、棚画面で場所を選んでください。",
         [{ key: "ok", label: "確認した" }],
       );
       this.paused = false;
       return;
     }
-    cur().params.tier = tier;
-    EMP.verified.add(workLocationKey(place, tier));
+    if (place === this.place) cur().params.tier = tier;
+    else go("shelf", { shelf: place, tier });
     beep(true);
     this.close();
     toast(C.placeLabel(C.location(place, tier)) + " の棚札を確認しました");
     return;
   }
-  if (this.mode !== "tally") return originalDecode(text);
-  if (this.paused || !this.active || EMP.busy) return;
-  this.paused = true;
+  if (this.mode !== "tally") {
+    originalDecode(text);
+    if (this.paused) renderScanner();
+    return;
+  }
+  if (!this.active || this.inspecting || EMP.busy) return;
+  const raw = C.digits(text);
+  if (!C.eanCheckOk(raw)) return;
+  this.clearSince = null;
+  if (!manual && (this.userPaused || this.paused || this.waitingForClear)) return;
+  this.waitingForClear = true;
+  this.added = false;
+  this.noRead = false;
+  this.notice = "";
+  this.savedCount = 0;
   EMP.busy = true;
-  drawTally();
+  renderScanner();
   try {
-    const raw = C.digits(text);
-    if (!C.eanCheckOk(raw)) {
-      beep(false);
-      return;
-    }
-    let hits = S.index.byJan.get(C.janKey(raw)) || [];
+    const hits = S.index.byJan.get(C.janKey(raw)) || [];
     if (hits.length !== 1) {
       beep(false);
-      await ask(
-        "この商品は数量に加えていません",
-        hits.length
-          ? "JANが重複しています。検索して商品を確認してください。"
-          : "登録のないJANです。キー入力または検索で発見記録を残してください。",
-        [{ key: "ok", label: "確認した" }],
-      );
+      this.notice = hits.length ? "JANが重複しています。数量入力に切り替えて商品を選んでください。"
+        : "JAN " + raw + " は商品マスターにありません。数量入力で仮登録できます。";
       return;
     }
     const item = hits[0],
       d = structuredClone(EMP.draft);
     if (recountFor(item.code, d.place, d.tier)) {
       beep(false);
-      toast("再カウント確認中の商品です", "error");
+      this.notice = "再カウント確認中の商品のため加算していません";
       return;
     }
     let row = d.rows.find((x) => x.code === item.code);
     if (!row) {
       const ids = C.groupIds(S.view, item.code, d.place, d.tier);
-      const prior = groupRows(item.code);
+      const prior = groupRows(item.code).filter(g => g.place === d.place && g.tier === d.tier);
       if (
         prior.length &&
         !(await confirmYes(
@@ -642,8 +718,10 @@ scan.onDecode = async function (text) {
             " です。まだ数えていない別の現物ですか？",
           "この場所の未計数分を登録",
         ))
-      )
+      ) {
+        this.notice = "数量に加えていません";
         return;
+      }
       row = {
         id: C.uuid(),
         code: item.code,
@@ -653,43 +731,48 @@ scan.onDecode = async function (text) {
       };
       d.rows.push(row);
     }
-    if (row.qty >= 99999)
-      return toast("数量の上限です。下書きを確認してください", "error");
+    if (row.qty >= 99999) {
+      this.notice = "数量の上限です。ここまでの読取を保存してください。";
+      return;
+    }
     row.qty++;
     d.ops.push({ code: item.code });
     await persistDraft(d);
+    this.added = true;
     beep(true);
   } catch (e) {
     beep(false);
-    toast("端末に保存できませんでした。この読取は加えていません。", "error");
+    this.notice = "端末に保存できず、この読取は加えていません";
   } finally {
     EMP.busy = false;
-    drawTally();
+    renderScanner();
   }
 };
 scan.resume = function () {
-  if (this.mode === "tally") {
-    this.paused = true;
-    drawTally();
-  } else originalResume();
+  originalResume();
+  this.readySince = performance.now();
+  this.noRead = false;
+  renderScanner();
 };
 scan.close = function () {
   this.paused = true;
   originalScanClose();
 };
 async function saveTally() {
-  if (EMP.busy) return;
+  if (EMP.busy) return false;
   EMP.busy = true;
   scan.paused = true;
   try {
     const d = EMP.draft;
-    if (!d?.rows.length) return;
+    if (!d?.rows.length) return false;
     const a = EMP.assignment(d.place);
-    if (!a || a.epoch !== d.epoch || a.userId !== S.me.userId)
-      return toast(
+    if (!a || a.epoch !== d.epoch || !EMP.owns(d.place)) {
+      toast(
         "担当が変わっています。下書きを管理者へ引き継いでください",
         "error",
       );
+      return false;
+    }
     const ops = d.rows.map((x) => ({
       k: opKey(),
       createdAt: Date.now(),
@@ -725,15 +808,20 @@ async function saveTally() {
       t.onabort = () => reject(t.error);
     });
     S.ops.push(...ops);
-    EMP.draft = null;
+    EMP.draft = { ...d, rows: [], ops: [] };
     rebuildView();
-    scan.close();
+    scan.savedCount = d.ops.length;
+    scan.notice = "";
+    scan.paused = false;
     flush();
     toast("今回分を端末に保存しました。送信状態を確認してください。");
+    return true;
   } catch (e) {
     toast("保存できませんでした。読取下書きは残っています。", "error");
+    return false;
   } finally {
     EMP.busy = false;
+    renderScanner();
   }
 }
 
@@ -802,12 +890,8 @@ SCREENS.close = () => {
 };
 Object.assign(ACT, {
   scanLocation: async (d) => {
-    if (!(await ensureClaim(d.place))) return;
-    scan.mode = "location";
-    await originalScanOpen(d.place);
-    $("tallyControls")?.classList.add("hidden");
-    $("scanManual").classList.add("hidden");
-    $("scanLabel").textContent = C.placeLabel(d.place) + " の棚札QRを確認";
+    if (scan.active || !requireClaim(d.place)) return;
+    await openScanner(d.place, EMP.tier(d.place), "location");
   },
   refreshEmployeeTasks: async () => {
     await reloadEmployee();
@@ -838,7 +922,6 @@ Object.assign(ACT, {
     go("search", {
       place: d.place,
       tier: EMP.tier(d.place),
-      countMode: EMP.mode(),
     }),
   unknownNoJan: (d) => openUnknown("", d.place, "search"),
   submitPlace: async (d) => {
@@ -1088,7 +1171,6 @@ ACT.resumeTally = async () => {
   go(d.place === STOCK ? "stock" : "shelf", {
     shelf: d.place,
     tier: d.tier,
-    countMode: "tally",
   });
   await scan.open(d.place);
 };
@@ -1096,7 +1178,7 @@ ACT.resumeTally = async () => {
 // 現場の選択欄も指で押せる大きさに揃える。
 const employeeStyle = document.createElement("style");
 employeeStyle.textContent =
-  "select,#workTier,#devScanCode{font:inherit;font-size:16px;min-height:48px;width:100%;padding:10px;border:1px solid var(--border);border-radius:10px;background:white;color:var(--text);margin:6px 0 12px}.shared-records{margin:8px 0}.hd{grid-template-columns:76px minmax(0,1fr) 72px}.hd-user{min-width:0;max-width:72px}.bottom .btn{padding:10px 8px;white-space:normal;line-height:1.4}.scanner #scanBox{max-height:38vh;overflow:auto}.scanner .scan-tools{flex-wrap:wrap}";
+  "select,#workTier,#devScanCode{font:inherit;font-size:16px;min-height:48px;width:100%;padding:10px;border:1px solid var(--border);border-radius:10px;background:white;color:var(--text);margin:6px 0 12px}.shared-records{margin:8px 0}.hd{grid-template-columns:76px minmax(0,1fr) 72px}.hd-user{min-width:0;max-width:72px}.bottom .btn{padding:10px 8px;white-space:normal;line-height:1.4}";
 document.head.appendChild(employeeStyle);
 
 // 段の入力中は自動更新で入力欄を作り直さない。

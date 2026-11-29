@@ -145,10 +145,9 @@
     return { active, byKey, byCode };
   }
 
-  // 「済」の判定（§10.1）。棚番ありは自分の棚に記録があること、棚番なしはどこかに記録があること
+  // 「済」は商品コードに計数記録があること。棚全体の現物確認は提出で扱う。
   function isCounted(item, view) {
-    if (item.shelf === '' || item.review === 'accepted') return view.byCode.has(item.code);
-    return view.byKey.has(item.code + '|' + location(item.shelf, item.tier)) || view.byKey.has(item.code + '|' + item.shelf);
+    return view.byCode.has(item.code);
   }
 
   // 棚ごとの進捗 {total, counted}
