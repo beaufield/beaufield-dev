@@ -185,8 +185,46 @@ SCREENS.home = () => {
   if (S.session)
     $("main").insertAdjacentHTML(
       "afterbegin",
-      `<button class="btn sec" data-act="employeeTasks">${isAdmin() ? "発見品の確認・担当状況・再カウント" : "再カウントの依頼を確認"}</button>`,
+      `<button class="btn sec" data-act="discontinueList" data-id="${esc(sid())}">廃番変更依頼一覧</button><button class="btn sec" data-act="employeeTasks">${isAdmin() ? "発見品の確認・担当状況・再カウント" : "再カウントの依頼を確認"}</button>`,
     );
+};
+// 棚卸しごとの有効な0個記録から、依頼のある商品をコード別にまとめる。
+SCREENS.discontinue = async params => {
+  setChrome("廃番変更依頼一覧");
+  const current = () => cur().name === "discontinue" && cur().params === params;
+  let index, view, users, session;
+  if (params.sessionId === sid()) {
+    ({ index, view, users, session } = S);
+  } else {
+    $("main").innerHTML = '<p class="card">依頼を読み込んでいます…</p>';
+    try {
+      const [master, state] = await Promise.all(["st_get_items", "st_get_state"].map(name => rpc(name, { sessionId: params.sessionId })));
+      if (!current()) return;
+      if (!master.success || !state.success) throw new Error(errText(master.error || state.error));
+      index = C.buildItems(master.items);
+      const entries = state.entries.map(C.entryFromRow);
+      view = C.computeView(new Map(entries.map(e => [e.id, e])), []);
+      users = state.users;
+      session = state.session;
+    } catch (e) {
+      if (current()) $("main").innerHTML = '<div class="errbox">一覧を取得できませんでした。</div><button class="btn sec" data-act="retryDiscontinue">もう一度読み込む</button>';
+      return;
+    }
+  }
+  const groups = new Map();
+  for (const e of view.active.values()) {
+    if (!requestsDiscontinue(e)) continue;
+    if (!groups.has(e.code)) groups.set(e.code, new Set());
+    groups.get(e.code).add(C.placeLabel(C.location(e.place,e.tier)) + "・" + (users[e.userId] || e.userId));
+  }
+  const rows = [...groups.keys()].sort().map(code => {
+    const item = index.byCode.get(code);
+    return [code, item?.jan || "", item?.name || code, view.byCode.get(code)?.total ?? 0, item?.unit || "", [...groups.get(code)].join("／")];
+  });
+  $("main").innerHTML = `<div class="card"><h2>${esc(session.name)}</h2><p>廃番変更の依頼　<b>${rows.length} 品</b></p>${rows.length ? '<button class="btn sec" id="exportDiscontinue">依頼一覧をCSV出力</button>' : '<p>廃番変更の依頼はありません。</p>'}</div>` +
+    rows.map(([code, jan, name, total, unit, places]) => `<div class="card"><b>${esc(name)}</b><p>商品コード ${esc(code)}${jan ? "　JAN " + esc(jan) : ""}</p><p>全棚の実棚数　<b>${num(total)} ${esc(unit)}</b></p><div class="muted">依頼　${esc(places)}</div></div>`).join("");
+  if ($("exportDiscontinue")) $("exportDiscontinue").onclick = () => download(fileBase(session) + "_廃番変更依頼.csv",
+    C.toCsv([["商品コード","JAN","商品名","全棚の実棚数","単位","依頼した場所・担当"], ...rows]));
 };
 const originalPlaces = SCREENS.places;
 SCREENS.places = () => {
@@ -207,13 +245,16 @@ SCREENS.shelf = ({ shelf }) => {
     (i) =>
       (i.shelf === shelf && i.inScope && (!tier || i.tier === tier)) || found.has(i.code),
   );
+  const uncounted = items.filter(i => !C.isCounted(i, S.view));
+  const visibleItems = S.pref.onlyUncounted ? uncounted : items;
   const p = shelfStats(shelf);
   const own = EMP.owns(shelf);
   $("main").innerHTML =
     workControls(shelf) + (own ?
     `<p class="shelf-progress"><b>${esc(C.shelfLabel(shelf))}の対象商品</b>　計数済み ${p.counted}／${p.total} 品</p>
+    <label class="toggle">未計数のみ（${uncounted.length}品）<input type="checkbox" id="onlyUnc" ${S.pref.onlyUncounted ? "checked" : ""}></label>
     <div class="list" aria-label="${esc(tier ? tier + "段の商品" : "棚全体の商品")}">${
-      items
+      visibleItems
         .map(
           (i) =>
             `<div class="row tap" data-act="tapEmployeeItem" data-code="${esc(i.code)}" data-place="${esc(shelf)}"><div class="main"><div class="name">${esc(i.name)}</div><div class="sub">${esc(i.code)}・${esc(i.unit)} ${i.review === "pending" ? "・管理者確認待ち" : ""}${i.shelf !== shelf ? "・別置き" : ""}</div><div class="sub">${groupRows(
@@ -232,8 +273,13 @@ SCREENS.shelf = ({ shelf }) => {
               )}</div></div><div class="side">${statusHtml(i)}</div></div>`,
         )
         .join("") ||
-      '<div class="row">この場所の商品はまだ一覧にありません。現物はバーコードか商品検索で登録できます。</div>'
+      (S.pref.onlyUncounted ? '<div class="row">この表示範囲に未計数の商品はありません。</div>' : '<div class="row">この場所の商品はまだ一覧にありません。現物はバーコードか商品検索で登録できます。</div>')
     }</div>` : "");
+  if ($("onlyUnc")) $("onlyUnc").onchange = e => {
+    S.pref.onlyUncounted = e.target.checked;
+    savePref();
+    render();
+  };
   setChrome(
     `${C.shelfLabel(shelf)} · ${tier ? tier + "段" : "全表示"}`,
     own ? `<button class="btn dark" data-act="employeeScan" data-place="${esc(shelf)}">商品バーコードを読む</button><button class="btn sec" data-act="search" data-place="${esc(shelf)}">一覧にない商品を追加</button><button class="btn pri" data-act="submitPlace" data-place="${esc(shelf)}">棚を提出</button>` : "",
@@ -302,6 +348,7 @@ openQty = async (item, place, method, janRaw) => {
     ${!item.inScope ? '<p class="qty-preview">一覧外の商品です。保存後に管理者が確認します。</p>' : ""}
     ${ids.length ? `<p class="qty-preview">この場所に ${num(here?.qty ?? 0)} ${esc(item.unit)} 登録済み</p><div class="modes"><button data-emode="replace">数え直して変更</button><button data-emode="add">見つけた分を追加</button></div>` : ""}
     <div class="q-val" id="employeeValue" aria-live="polite">数量</div><div class="keys">${[1,2,3,4,5,6,7,8,9,0].map(n => `<button data-ekey="${n}">${n}</button>`).join("")}<button data-ekey="back" aria-label="1桁消す">⌫</button><button data-ekey="clear">消去</button></div>
+    <label class="request-check hidden" id="requestLine"><input type="checkbox" id="requestDiscontinue">廃番変更を依頼する</label>
     <p class="qty-preview" id="employeePreview"></p>
     <div class="qty-actions"><button class="btn sec" id="employeeCancel">やめる</button><button class="btn pri" id="employeeSave">数量を保存</button></div></section>`);
   $("qtyHistory").onclick = () => {
@@ -313,6 +360,9 @@ openQty = async (item, place, method, janRaw) => {
     $("employeeValue").textContent = st.value === "" ? "数量" : st.value;
     $("employeeSave").disabled = !st.mode || st.value === "" || st.saving;
     const q = Number(st.value);
+    const zero = st.value !== "" && q === 0;
+    $("requestLine").classList.toggle("hidden", !zero);
+    if (!zero) $("requestDiscontinue").checked = false;
     $("employeePreview").textContent = !st.mode
       ? "追加か数え直しかを選んでください。"
       : st.value === ""
@@ -377,6 +427,7 @@ openQty = async (item, place, method, janRaw) => {
         inputMethod: method,
         janRaw: janRaw || "",
         expectedIds: ids,
+        memo: q === 0 && $("requestDiscontinue").checked ? DISCONTINUE_REQUEST : "",
       });
       if (ok) {
         closeSheet();
@@ -925,6 +976,57 @@ SCREENS.close = () => {
   }
 };
 Object.assign(ACT, {
+  discontinueList: async d => {
+    go("discontinue", { sessionId: d.id });
+    if (d.id === sid()) {
+      await fetchState(false).catch(() => {});
+      if (cur().name === "discontinue" && cur().params.sessionId === d.id) render();
+    }
+  },
+  retryDiscontinue: render,
+  editMyEntry: async d => {
+    const e = S.view.active.get(d.id);
+    if (!e || e.userId !== S.me.userId || S.session?.status !== "counting") return toast("この記録は修正できません", "error");
+    let a = EMP.assignment(e.place);
+    if (!a || a.userId !== S.me.userId || a.deviceId !== S.deviceId) {
+      if (!(await ensureClaim(e.place))) return;
+      a = EMP.assignment(e.place);
+    }
+    if (recountFor(e.code,e.place,e.tier)) return toast("再カウントの確認中です", "error");
+    const item = S.index.byCode.get(e.code);
+    openSheet(`<form id="correctForm" class="qty-entry"><div class="q-name">${esc(item?.name || e.memo || e.janRaw || "未登録商品")}</div>
+      <div>${esc(C.placeLabel(C.location(e.place,e.tier)))}　登録数量 ${num(e.qty)} ${esc(item?.unit || "")}</div>
+      <label for="correctQty">修正後の数量</label><input id="correctQty" type="text" inputmode="numeric" pattern="[0-9]{1,5}" maxlength="5" required value="${e.qty}">
+      <label class="request-check hidden" id="correctRequestLine"><input type="checkbox" id="correctRequest" ${requestsDiscontinue(e) ? "checked" : ""}>廃番変更を依頼する</label>
+      ${a.submitted ? "<p>修正するとこの棚は作業中に戻ります。確認後に再提出してください。</p>" : ""}
+      <div class="qty-actions"><button type="button" class="btn sec" id="cancelCorrection">やめる</button><button class="btn pri" id="submitCorrection">修正を保存</button></div></form>`);
+    const field = $("correctQty"), flag = $("correctRequest"), save = $("submitCorrection");
+    const update = () => {
+      const valid = /^[0-9]{1,5}$/.test(field.value);
+      const eligible = e.kind === "item" && valid && Number(field.value) === 0;
+      $("correctRequestLine").classList.toggle("hidden", !eligible);
+      if (!eligible) flag.checked = false;
+      save.disabled = !valid || (Number(field.value) === e.qty && flag.checked === requestsDiscontinue(e));
+    };
+    $("cancelCorrection").onclick = closeSheet;
+    field.oninput = flag.onchange = update;
+    update();
+    field.focus(); field.select();
+    let saving = false;
+    $("correctForm").onsubmit = async ev => {
+      ev.preventDefault();
+      if (save.disabled || saving) return;
+      if (!S.view.active.has(e.id)) return toast(errText("COUNT_CHANGED"), "error");
+      const memo = (e.memo || "").split("\n").filter(line => line !== DISCONTINUE_REQUEST).join("\n");
+      const entry = { ...e, id: C.uuid(), qty: Number(field.value), memo: flag.checked ? [memo,DISCONTINUE_REQUEST].filter(Boolean).join("\n") : memo };
+      if (entry.memo.length > 200) return toast("メモが長いため依頼を追加できません", "error");
+      saving = true;
+      save.disabled = true;
+      const ok = await addOp({ type: "correct", entryId: e.id, entry, sessionId: sid(), deviceId: S.deviceId, assignmentEpoch: a.epoch });
+      if (ok) { closeSheet(); toast("修正を端末に保存しました"); }
+      else { saving = false; update(); }
+    };
+  },
   selectShelfTier: (d) => {
     cur().params.tier = d.tier;
     render();

@@ -118,6 +118,16 @@
           localVictims.set(e.id, victims);
         }
         active.set(e.id, Object.assign({}, e, { pending: true }));
+      } else if (op.type === 'correct') {
+        const e = op.entry;
+        const old = active.get(op.entryId);
+        if (!old || server.has(e.id)) continue;
+        active.delete(old.id);
+        active.set(e.id, Object.assign({}, e, { pending: true }));
+        if (old.mode === 'replace') {
+          localVictims.set(e.id, localVictims.get(old.id) ||
+            [...server.values()].filter(v => v.voided && v.voidedBy === old.id && v.voidReason === 'replaced'));
+        }
       } else if (op.type === 'void') {
         const x = active.get(op.entryId);
         if (!x) continue;

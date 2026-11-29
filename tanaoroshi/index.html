@@ -7,7 +7,7 @@
 <meta name="robots" content="noindex">
 <title>棚卸し</title>
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" integrity="sha384-c9d8RFSL+u3exBOJ4Yp3HUJXS4znl9f+z66d1y54ig+ea249SpqR+w1wyvXz/lk+" crossorigin="anonymous" defer></script>
-<script src="core.js?rev=61499e4eee69"></script>
+<script src="core.js?rev=a16552dd5374"></script>
 <style>
   :root {
     --primary: #C9A96E; --primary-dark: #A87C3E; --header-bg: #1C1C1E;
@@ -114,6 +114,10 @@
   .qty-entry .q-name { color: #a11d2d; font-weight: 800; font-size: 19px; overflow-wrap: anywhere; }
   .qty-book { color: #37453c; font-size: 14px; line-height: 1.3; }
   .qty-book strong { margin-left: .4em; }
+  .log-shelf summary { padding: 8px 0; cursor: pointer; }
+  .log-shelf[open] summary { margin-bottom: 8px; }
+  .qty-entry .request-check { display: flex; gap: 8px; align-items: center; font-size: 15px; }
+  .request-check input { width: 20px; height: 20px; }
   .qty-meta, .qty-actions { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
   .qty-meta { font-size: 13px; color: #47534d; }
   .qty-meta button { flex: none; background: transparent; color: #264b3a; border: 0; padding: 6px; text-decoration: underline; }
@@ -244,7 +248,9 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.5.0';
+const APP_VERSION = 'v0.6.0';
+const DISCONTINUE_REQUEST = '廃番変更依頼';
+const requestsDiscontinue = e => e.kind === 'item' && e.qty === 0 && (e.memo || '').split('\n').includes(DISCONTINUE_REQUEST);
 const C = window.StCore;
 const STOCK = C.STOCK;
 const SESSION_KEY = 'bf_session';
@@ -679,7 +685,11 @@ async function flush() {
         await removeOps(done);
         if (bad.length) await removeOps(bad, rej);
       } else {
-        const r = await rpc('st_void_entry', { entryId: first.entryId, deviceId: first.deviceId, assignmentEpoch: first.assignmentEpoch });
+        const r = first.type === 'correct'
+          ? await rpc('st_employee', { action: 'correctEntry', sessionId: first.sessionId, entryId: first.entryId,
+              correctionId: first.entry.id, qty: first.entry.qty, requestDiscontinue: requestsDiscontinue(first.entry),
+              deviceId: first.deviceId, assignmentEpoch: first.assignmentEpoch })
+          : await rpc('st_void_entry', { entryId: first.entryId, deviceId: first.deviceId, assignmentEpoch: first.assignmentEpoch });
         if (r.success) await removeOps([first]);
         else if (r.error === 'SESSION_INVALID') throw new AuthError(r.error);
         else await removeOps([first], { [first.k]: r.error });
@@ -883,14 +893,14 @@ SCREENS.stock = () => {
      <button class="btn sec" data-act="search" data-place="${STOCK}" style="flex:.8">検索</button>
      <button class="btn ${S.session.stockCheckedAt ? 'sec' : 'pri'}" data-act="stockChecked" style="flex:1">${S.session.stockCheckedAt ? '確認済み' : '確認を終える'}</button>`);
 };
-function entryRowHtml(e, withUndo) {
+function entryRowHtml(e, withUndo, withEdit = false) {
   const it = e.code ? S.index.byCode.get(e.code) : null;
   const name = it ? it.name : (e.kind === 'unknown' ? `未登録JAN ${e.janRaw}` : e.code);
   const who = S.users[e.userId] || e.userId;
   const canUndo = withUndo && !e.voided && S.session && S.session.status === 'counting' && (e.userId === S.me.userId || isAdmin());
   return `<div class="row"><div class="main"><div class="name">${esc(name)}</div>
-    <div class="sub">${esc(C.fmtJst(e.clientAt))}・${esc(C.placeLabel(C.location(e.place,e.tier)))}・${e.mode === 'replace' ? '数え直し' : '追加'}・${esc(who)}${e.pending ? ' <span class="tag warn">未送信</span>' : ''}${e.voided ? ' <span class="tag">取消</span>' : ''}${e.memo ? '・' + esc(e.memo) : ''}</div></div>
-    <div class="side"><b style="font-size:18px">${num(e.qty)}</b>${canUndo ? `<div><button class="btn sec sm" style="min-height:36px;margin:4px 0 0;padding:4px 10px" data-act="undo" data-id="${esc(e.id)}">取消</button></div>` : ''}</div></div>`;
+    <div class="sub">${esc(C.fmtJst(e.clientAt))}・${esc(C.placeLabel(C.location(e.place,e.tier)))}・${e.mode === 'replace' ? '数え直し' : '追加'}・${esc(who)}${e.pending ? ' <span class="tag warn">未送信</span>' : ''}${e.voided ? '<span class="tag">' + (e.voidReason === 'undo' && e.voidedBy ? '修正前' : '取消') + '</span>' : ''}${e.memo ? '・' + esc(e.memo) : ''}</div></div>
+    <div class="side"><b style="font-size:18px">${num(e.qty)}</b>${withEdit && canUndo ? `<div><button class="btn sec sm" data-act="editMyEntry" data-id="${esc(e.id)}">修正</button></div>` : ''}${canUndo ? `<div><button class="btn sec sm" style="min-height:36px;margin:4px 0 0;padding:4px 10px" data-act="undo" data-id="${esc(e.id)}">取消</button></div>` : ''}</div></div>`;
 }
 
 // ---------- S8 検索 ----------
@@ -910,14 +920,43 @@ SCREENS.search = ({ place }) => {
 };
 
 // ---------- S9 自分の記録 ----------
-SCREENS.mylog = () => {
+SCREENS.mylog = (params) => {
   setChrome('自分の記録');
   const list = [];
   for (const e of S.server.values()) if (e.userId === S.me.userId) list.push(Object.assign({}, e, S.view.active.has(e.id) ? {} : { voided: true }));
-  for (const op of viewOps()) if (op.type === 'put' && !S.server.has(op.entry.id)) list.push(Object.assign({}, op.entry, { pending: true, voided: !S.view.active.has(op.entry.id) }));
+  const superseded = new Map();
+  for (const op of viewOps()) {
+    if (op.type === 'correct') superseded.set(op.entryId, op.entry.id);
+    if (op.entry?.userId === S.me.userId && !S.server.has(op.entry.id)) {
+      list.push(Object.assign({}, op.entry, { pending: true, voided: !S.view.active.has(op.entry.id) }));
+    }
+  }
+  for (const e of list) if (superseded.has(e.id)) { e.voidReason = 'undo'; e.voidedBy = superseded.get(e.id); }
   list.sort((a, b) => (b.clientAt || '').localeCompare(a.clientAt || ''));
-  $('main').innerHTML = list.length ? '<div class="list">' + list.slice(0, 300).map(e => entryRowHtml(e, true)).join('') + '</div>'
+  const shelves = new Map();
+  for (const e of list) {
+    if (!shelves.has(e.place)) shelves.set(e.place, []);
+    shelves.get(e.place).push(e);
+  }
+  // 自動更新や修正後も、開いていた棚を保つ。300件を超えた過去の記録も参照できる。
+  params.expanded ??= new Set();
+  $('main').innerHTML = list.length ? [...shelves.keys()].sort((a,b) => a.localeCompare(b,'ja',{numeric:true})).map(place => {
+    const rows = shelves.get(place);
+    return `<details class="card log-shelf" data-place="${esc(place)}" ${params.expanded.has(place) ? 'open' : ''}><summary><b>${esc(C.placeLabel(place))}</b>　有効 ${rows.filter(e => !e.voided).length} 件</summary><div class="list"></div></details>`;
+  }).join('')
     : '<div class="card"><p class="muted">まだ記録はありません。</p></div>';
+  for (const group of $('main').querySelectorAll('.log-shelf')) {
+    const place = group.dataset.place;
+    const draw = () => {
+      if (!group.isConnected) return;
+      if (group.open) {
+        params.expanded.add(place);
+        group.querySelector('.list').innerHTML = shelves.get(place).map(e => entryRowHtml(e, true, true)).join('');
+      } else params.expanded.delete(place);
+    };
+    if (group.open) draw();
+    group.ontoggle = draw;
+  }
 };
 
 // ---------- S2 開始（管理者） ----------
@@ -986,6 +1025,7 @@ SCREENS.report = async (params) => {
   const live = r.session.status === 'counting' && sid() === r.session.sessionId;
   const sum = r.summary;
   let h = `<div class="card"><h2>${esc(r.session.name)}</h2><div class="muted">${esc(statusText(r.session.status))}・対象 ${num(sum.inScopeItems)} 品・未 ${num(sum.uncountedItems)} 品・完了 ${sum.shelvesDone}／${sum.shelves} 棚</div></div>
+    <button class="btn sec" data-act="discontinueList" data-id="${esc(r.session.sessionId)}">廃番変更依頼一覧</button>
     <div class="tabs"><button class="${tab === 'progress' ? 'on' : ''}" data-act="repTab" data-tab="progress">進捗</button>
     <button class="${tab === 'diff' ? 'on' : ''}" data-act="repTab" data-tab="diff">差異</button>
     <button class="${tab === 'other' ? 'on' : ''}" data-act="repTab" data-tab="other">その他</button></div>`;
@@ -1666,7 +1706,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => flush());
 window.addEventListener('beforeunload', e => { if (S.ops.length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
-<script src="employee.js?rev=d660aabdb847"></script>
+<script src="employee.js?rev=d5461370f320"></script>
 <script>boot();</script>
 </body>
 </html>
