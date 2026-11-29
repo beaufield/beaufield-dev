@@ -12,6 +12,53 @@ const EMP = {
   draftKey: () => "tally:" + sid() + ":" + S.me.userId,
 };
 const recountStatus = { open: '再カウント待ち', counted: '管理者の確認待ち', adopted: '採用済み', dismissed: '確認済み（初回を維持）' };
+// 通信待ちの別商品と取り違えないよう、直前の保存を明細IDで追う。
+let lastQtyReceipt = null;
+function renderSaveReceipt() {
+  const r = lastQtyReceipt;
+  const here = cur();
+  const place = here.name === "stock" ? STOCK : here.params?.shelf || here.params?.place;
+  const same = r && r.session === sid() && r.user === S.me?.userId;
+  if (same && r.state === "pending") {
+    if (S.rejected.some(op => op.entry?.id === r.id)) r.state = "failed";
+    else if (S.sent.some(op => op.entry?.id === r.id) || S.server.has(r.id)) r.state = "synced";
+  }
+  const inCamera = scan.active && scan.mode === "key";
+  for (const [id, visible] of [
+    ["shelfReceipt", !scan.active && ["shelf","stock","search"].includes(here.name) && r?.place === place],
+    ["scanReceipt", inCamera && r?.place === scan.place],
+  ]) {
+    const box = $(id);
+    box.classList.toggle("hidden", !(same && visible));
+    if (!same || !visible) continue;
+    const failed = r.state === "failed";
+    const title = failed ? r.product + " · 登録の確認が必要です" : r.title;
+    let status = "端末に保存済み · 送信待ち";
+    if (failed) status = "送信できませんでした。「送れなかった記録」で内容を確認してください。";
+    else if (r.state === "synced") status = "✓ 同期済み";
+    else if (!navigator.onLine || S.offline || S.firstFailAt) status += "（通信復帰後に自動送信）";
+    box.dataset.state = r.state;
+    if (box.firstElementChild.textContent !== title) box.firstElementChild.textContent = title;
+    if (box.lastElementChild.textContent !== status) box.lastElementChild.textContent = status;
+  }
+}
+
+// 指を下ろした時点で反応し、実行は従来どおりクリック時だけにする。
+let pressedControl;
+function releaseControl() {
+  pressedControl?.classList.remove("touch-down");
+  pressedControl = null;
+}
+document.addEventListener("pointerdown", ev => {
+  if (!ev.isPrimary || ev.button !== 0) return;
+  releaseControl();
+  pressedControl = ev.target.closest("button:enabled,.row.tap");
+  pressedControl?.classList.add("touch-down");
+}, {passive:true});
+for (const event of ["pointerup","pointercancel","scroll"]) {
+  document.addEventListener(event, releaseControl, {capture:true, passive:true});
+}
+window.addEventListener("blur", releaseControl);
 const originalSaveEntry = saveEntry;
 saveEntry = (o) => {
   const tier = o.tier != null ? o.tier : EMP.tier(o.place);
@@ -44,6 +91,10 @@ Object.assign(ERR_TEXT, {
 });
 
 async function employeeAction(action, extra = {}) {
+  if (placeAction && (action === "claim" || action === "submit") && placeAction.place === extra.place) {
+    placeAction.label = action === "claim" ? "担当を登録中…" : "棚を提出中…";
+    showPlaceAction();
+  }
   const r = await rpc("st_employee", {
     sessionId: sid(),
     action,
@@ -176,7 +227,7 @@ function shelfTierControls(place, selected) {
   for (const e of S.view.active.values()) if (e.place === place && e.tier) tiers.add(e.tier);
   if (selected) tiers.add(selected);
   const buttons = ["", ...[...tiers].sort()].map(t =>
-    `<button data-act="selectShelfTier" data-tier="${esc(t)}" aria-pressed="${t === selected}">${t ? esc(t) + "段" : "この棚を全表示"}</button>`).join("");
+    `<button data-act="selectShelfTier" data-tier="${esc(t)}" aria-pressed="${t === selected}">${t === selected ? '<span aria-hidden="true">✓ </span>' : ""}${t ? esc(t) + "段" : "この棚を全表示"}</button>`).join("");
   return `<section class="work-stage"><h3>表示する段</h3><div class="tier-options">${buttons}</div>
     <p>${selected ? esc(selected) + "段の商品を表示。入力した数量もこの段に記録します。" : "全段の商品を表示。入力した数量は棚単位で記録します。"}</p>
     <button class="tier-qr" data-act="scanLocation" data-place="${esc(place)}">棚札QRを読む</button></section>`;
@@ -371,6 +422,11 @@ openQty = async (item, place, method, janRaw) => {
   const update = () => {
     $("employeeValue").textContent = st.value === "" ? "数量" : st.value;
     $("employeeSave").disabled = !st.mode || st.value === "" || st.saving;
+    $("employeeSave").textContent = st.saving ? "保存中…" : "数量を保存";
+    if (st.saving) $("employeeSave").setAttribute("aria-busy","true");
+    else $("employeeSave").removeAttribute("aria-busy");
+    $("sheetBody").querySelectorAll("[data-ekey],[data-emode],#employeeCancel,#qtyHistory,#requestDiscontinue")
+      .forEach(control => { control.disabled = st.saving; });
     const q = Number(st.value);
     const zero = st.value !== "" && q === 0;
     $("requestLine").classList.toggle("hidden", !zero);
@@ -430,7 +486,10 @@ openQty = async (item, place, method, janRaw) => {
         ))
       )
         return;
+      const entryId = C.uuid();
+      const session = sid(), user = S.me.userId;
       const ok = await saveEntry({
+        entryId, keepInput: true,
         code: item.code,
         place,
         tier,
@@ -442,8 +501,12 @@ openQty = async (item, place, method, janRaw) => {
         memo: q === 0 && $("requestDiscontinue").checked ? DISCONTINUE_REQUEST : "",
       });
       if (ok) {
+        const total = S.view.byKey.get(item.code + "|" + C.location(place,tier))?.qty ?? q;
+        const action = st.mode === "replace" ? "に変更" : "追加";
+        lastQtyReceipt = { id:entryId, session, user, place, product:item.name, state:"pending",
+          title:`${item.name} · ${num(q)}${item.unit}${action} ／ ${locationLabel} 合計${num(total)}${item.unit}` };
         closeSheet();
-        toast("端末に保存しました。送信状態を確認してください。");
+        renderSaveReceipt();
       }
     } finally {
       st.saving = false;
@@ -694,6 +757,7 @@ function scannerStatus() {
 
 function renderScanner() {
   if (!scan.active) return;
+  renderSaveReceipt();
   const location = scan.mode === "location";
   const tally = scan.mode === "tally";
   const [state, title, hint] = scannerStatus();
@@ -1561,3 +1625,27 @@ renderLight = () => {
   if (document.activeElement?.id === "q") return;
   employeeRenderLight();
 };
+
+
+// 通信や確認中に棚画面が再描画されても、同じ操作を重ねて開始しない。
+let placeAction = null;
+function showPlaceAction() {
+  if (!placeAction) return;
+  document.querySelectorAll('[data-act="claimPlace"],[data-act="submitPlace"]').forEach(button => {
+    if (button.dataset.act !== placeAction.action || button.dataset.place !== placeAction.place) return;
+    button.disabled = true;
+    button.textContent = placeAction.label;
+    button.setAttribute("aria-busy","true");
+  });
+}
+for (const action of ["claimPlace","submitPlace"]) {
+  const perform = ACT[action];
+  ACT[action] = async (data, button) => {
+    if (placeAction) return;
+    placeAction = {action, place:data.place, label:action === "claimPlace" ? "担当を確認中…" : "提出条件を確認中…"};
+    showPlaceAction();
+    try { await perform(data, button); }
+    catch { toast("通信結果を確認できません。棚の一覧で担当・提出状況を確認してください。","error"); }
+    finally { placeAction = null; renderLight(); }
+  };
+}

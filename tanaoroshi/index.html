@@ -201,6 +201,21 @@
     #printArea th, #printArea td { border: 1px solid #999; padding: 3px 4px; }
     #printArea td.qty { width: 18%; }
   }
+  /* 押した面だけを変える。スクロールや桁の連続入力には待ち時間を加えない。 */
+  :is(button:enabled,.row.tap):is(:active,.touch-down) {
+    background-image: linear-gradient(#92703e33,#92703e33);
+    box-shadow: inset 0 0 0 2px currentColor;
+    transform: translateY(1px);
+  }
+  button:focus-visible, .row.tap:focus-visible { outline: 3px solid #3375bc; outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) {
+    :is(button:enabled,.row.tap):is(:active,.touch-down) { transform: none; }
+  }
+  .feedback-stack { position: sticky; top: calc(52px + env(safe-area-inset-top)); z-index: 18; }
+  .feedback-stack .band { position: static; }
+  .save-receipt { background: #f1f8f4; color: #193d2a; border-left: 4px solid #36714c; padding: 5px 12px; font-size: 14px; line-height: 1.35; }
+  .save-receipt strong, .save-receipt span { display: block; overflow-wrap: anywhere; }
+  .save-receipt[data-state="failed"] { background: #fff1e8; color: #743718; border-color: #9a4a1c; }
 </style>
 </head>
 <body>
@@ -209,7 +224,8 @@
   <div class="hd-title" id="hdTitle">棚卸し</div>
   <div class="hd-user" id="hdUser"></div>
 </header>
-<div id="band" class="band hidden"></div>
+<div class="feedback-stack"><div id="band" class="band hidden"></div>
+<div id="shelfReceipt" class="save-receipt hidden" role="status" aria-atomic="true"><strong></strong><span></span></div></div>
 <main id="main"><div class="card"><p class="muted">読み込んでいます…</p></div></main>
 <div class="ver" id="ver"></div>
 <div id="bottom" class="bottom hidden"><div class="inner" id="bottomInner"></div></div>
@@ -224,6 +240,7 @@
   </div>
   <div id="scanBox"></div>
   <div class="scan-panel">
+    <div id="scanReceipt" class="save-receipt hidden" role="status" aria-atomic="true"><strong></strong><span></span></div>
     <p class="scan-status" id="scanStatus" role="status" aria-live="polite"><strong id="scanState"></strong><span id="scanInstruction"></span></p>
     <div id="trialControls" class="hidden">
       <p id="trialCounts" class="tally-summary"></p>
@@ -257,7 +274,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.10.0';
+const APP_VERSION = 'v0.11.0';
 const DISCONTINUE_REQUEST = '廃番変更依頼';
 const requestsDiscontinue = e => e.kind === 'item' && e.qty === 0 && (e.memo || '').split('\n').includes(DISCONTINUE_REQUEST);
 const C = window.StCore;
@@ -648,11 +665,11 @@ async function onSessionEnded() {
 /* ============================================================
    記録の保存と送信（§9）
 ============================================================ */
-async function addOp(op) {
+async function addOp(op, keepInput = false) {
   op.k = opKey(); op.createdAt = Date.now(); op.userId = S.me.userId;
   try { await idb('outbox', 'readwrite', s => s.put(op)); }
   catch (e) {
-    await ask('保存できませんでした', '端末に記録を保存できませんでした。この記録は保存されていません。\n画面を開き直してから、もう一度入力してください。', [{ key: 'ok', label: '閉じる', cls: 'dark' }]);
+    await ask('保存できませんでした', keepInput ? '入力した数量は画面に残っています。閉じて数量を確認し、もう一度保存してください。' : '端末に記録を保存できませんでした。この記録は保存されていません。\n画面を開き直してから、もう一度入力してください。', [{ key: 'ok', label: '閉じる', cls: 'dark' }]);
     return false;
   }
   S.ops.push(op);
@@ -662,10 +679,10 @@ async function addOp(op) {
   return true;
 }
 function saveEntry(o) {
-  const e = { id: C.uuid(), kind: o.kind || 'item', code: o.code || null, janRaw: o.janRaw || '', place: o.place, mode: o.mode || 'add',
+  const e = { id: o.entryId || C.uuid(), kind: o.kind || 'item', code: o.code || null, janRaw: o.janRaw || '', place: o.place, mode: o.mode || 'add',
     qty: o.qty, inputMethod: o.inputMethod || 'list', memo: o.memo || '', deviceId: S.deviceId, clientAt: new Date().toISOString(),
     userId: S.me.userId, voided: false, tier: o.tier || '', expectedIds: o.expectedIds || [], assignmentEpoch: o.assignmentEpoch };
-  return addOp({ type: 'put', sessionId: sid(), entry: e });
+  return addOp({ type: 'put', sessionId: sid(), entry: e }, !!o.keepInput);
 }
 const voidEntry = entryId => { const e = S.view.active.get(entryId); const a = e && S.employee.assignments.find(x => x.place === e.place); return addOp({ type: 'void', sessionId: sid(), entryId, assignmentEpoch: a && a.epoch, deviceId: S.deviceId }); };
 const wire = e => ({ entryId: e.id, kind: e.kind, code: e.code, janRaw: e.janRaw, place: e.place, mode: e.mode, qty: e.qty,
@@ -688,6 +705,7 @@ async function removeOps(ops, rejectedWith) {
     S.sent.push(...ops);  // サーバーは受け取った。次の取得で反映されるまで表示に重ねる
   }
   S.ops = S.ops.filter(o => !keys.has(o.k));
+  renderSaveReceipt();
 }
 async function flush() {
   if (S.flushing || !S.me) return;
@@ -762,6 +780,7 @@ function replaceTop(name, params) { S.stack[S.stack.length - 1] = { name, params
 const cur = () => S.stack[S.stack.length - 1] || { name: 'home', params: {} };
 
 function renderBand() {
+  renderSaveReceipt();
   const b = $('band');
   const n = S.ops.length;
   const rej = S.rejected.length;
@@ -790,6 +809,7 @@ function render() {
   const t = cur();
   const fn = SCREENS[t.name] || SCREENS.home;
   fn(t.params || {});
+  showPlaceAction();
 }
 // 自動更新時: シートや入力中の画面は崩さない
 function renderLight() {
@@ -1742,7 +1762,7 @@ document.addEventListener('click', e => {
   if (fn) fn(el.dataset, el);
 });
 $('hdBack').onclick = back;
-$('sheetBg').onclick = closeSheet;
+$('sheetBg').onclick = () => { if (!$('employeeSave')?.hasAttribute('aria-busy')) closeSheet(); };
 
 /* ============================================================
    起動
@@ -1834,7 +1854,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => flush());
 window.addEventListener('beforeunload', e => { if (S.ops.length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
-<script src="employee.js?rev=a57893db288a"></script>
+<script src="employee.js?rev=132df2a2917a"></script>
 <script>boot();</script>
 </body>
 </html>
