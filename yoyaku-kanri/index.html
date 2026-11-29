@@ -163,6 +163,24 @@
     /* タップで編集できるカードは視覚的にインタラクティブを示す */
     .reservation-card.editable { cursor: pointer; }
     .reservation-card.editable:active { background: #f0f7ff; }
+    /* v3.0.5: 予約登録タブから「一覧で見る」で開いた直前の登録 */
+    .reservation-card.just-registered { background: #f0fdf4; box-shadow: 0 0 0 2px var(--success); }
+    .rc-just { font-size: 10px; font-weight: 700; color: #15803d; background: #dcfce7; border-radius: 4px; padding: 1px 5px; white-space: nowrap; flex-shrink: 0; }
+
+    /* v3.0.5: 予約登録タブ上部の「直前の登録」 */
+    .reg-result {
+      background: #f0fdf4; border: 1.5px solid #86efac; border-radius: 12px;
+      padding: 10px 12px 12px; margin-bottom: 12px; color: #14532d;
+    }
+    .reg-result .rr-head  { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; color: #15803d; }
+    .reg-result .rr-time  { font-weight: 400; color: #4b5563; }
+    .reg-result .rr-close { margin-left: auto; background: none; border: none; font-size: 20px; line-height: 1; padding: 0 4px; color: #4b5563; cursor: pointer; }
+    .reg-result .rr-no    { font-size: 20px; font-weight: 800; margin: 2px 0 4px; }
+    .reg-result .rr-line  { font-size: 14px; font-weight: 700; overflow-wrap: anywhere; }
+    .reg-result .rr-meta  { font-size: 12px; color: #374151; margin-top: 2px; overflow-wrap: anywhere; }
+    .reg-result .rr-link  { margin-top: 8px; padding: 7px 12px; font-size: 13px; background: #fff; border: 1.5px solid #86efac; color: #15803d; }
+    .btn:disabled { opacity: 0.6; cursor: wait; }
+    .btn:focus-visible, .reg-result .rr-close:focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
     /* 1行目: チェック + No. + サロン名 + ステータス + ボタン */
     .rc-row1 {
       display: flex; align-items: flex-start; gap: 5px;
@@ -446,6 +464,8 @@
 <!-- 予約登録タブ                                                  -->
 <!-- ============================================================ -->
 <div id="tab-register" class="tab content">
+  <!-- v3.0.5: 登録後に入力欄が空になっても、直前に登録した内容をここで確かめられる -->
+  <div id="regLastResult" class="reg-result" style="display:none" role="status" aria-live="polite"></div>
   <div class="card">
     <div class="form-group">
       <label class="form-label">サロン名</label>
@@ -482,7 +502,7 @@
       <label class="form-label">備考（任意）</label>
       <textarea id="regNotes" class="form-control" rows="2" placeholder="メモがあれば入力" style="resize:vertical"></textarea>
     </div>
-    <button class="btn btn-primary btn-full" onclick="registerReservation()">📝 予約を登録する</button>
+    <button id="regSubmitBtn" class="btn btn-primary btn-full" onclick="registerReservation()">📝 予約を登録する</button>
   </div>
 </div>
 
@@ -796,7 +816,7 @@
 <script src="yoyaku-config.js"></script>
 <script src="yoyaku-client.js"></script>
 <script>
-const APP_VERSION = 'v3.0.4';
+const APP_VERSION = 'v3.0.5';
 document.getElementById('headerVersion').textContent = APP_VERSION;
 // ============================================================
 // 設定（デプロイ後に GAS_URL を変更すること）
@@ -1321,7 +1341,95 @@ function updateStockInfo(productId, infoId) {
   el.style.display = 'block';
 }
 
+// ------------------------------------------------------------
+// v3.0.5: 直前の登録
+// 登録が済むと入力欄は空になり、成功通知も数秒で消える。見逃しても
+// 「どの予約No.で・何を・何個」登録したかを予約登録タブの上部に残し、
+// 予約一覧の該当カードへ移れるようにする。端末には保存しない（画面を開いている間だけ）。
+// ------------------------------------------------------------
+let lastRegistered = null;   // { no, salon, product, qty, delivery, staff, at }
+let _registering   = false;  // 登録の二度押し防止
+
+function _nowHHMM() {
+  return new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+}
+
+/** 登録できた予約を「直前の登録」に記録する。表示は保存後の一覧の記録を優先し、
+ *  一覧の取り直しに失敗したときだけ送った内容で補う */
+function _noteLastRegistration(no, sent) {
+  if (!Number(no)) return;
+  const rec = reservations.find(r => r.reservation_no === Number(no));
+  const product = products.find(p => p.product_id === sent?.product_id);
+  lastRegistered = {
+    no:       Number(no),
+    salon:    rec?.salon_name      ?? sent?.salon_name ?? '',
+    product:  rec?.product_name    ?? product?.name ?? '',
+    qty:      rec?.quantity        ?? sent?.quantity ?? '',
+    delivery: rec?.delivery_method ?? sent?.delivery_method ?? '',
+    staff:    rec ? getShortName(rec.staff_id, rec.staff_name) : (sent?.staff_name || ''),
+    at:       _nowHHMM()
+  };
+  _renderLastRegistration();
+}
+
+function _renderLastRegistration() {
+  const el = document.getElementById('regLastResult');
+  if (!el) return;
+  const r = lastRegistered;
+  if (!r) { el.style.display = 'none'; el.innerHTML = ''; return; }
+  const meta = [r.delivery, r.staff ? `👤 ${r.staff}` : ''].filter(Boolean).map(esc).join('・');
+  el.innerHTML = `
+    <div class="rr-head">
+      <span>✅ 直前の登録</span>
+      <span class="rr-time">${esc(r.at)} 登録</span>
+      <button type="button" class="rr-close" aria-label="直前の登録の表示を閉じる" onclick="_dismissLastRegistration()">×</button>
+    </div>
+    <div class="rr-no">予約No.${Number(r.no)}</div>
+    <div class="rr-line">${esc(r.salon)}</div>
+    <div class="rr-line">${esc(r.product)} × ${esc(r.qty)}個</div>
+    ${meta ? `<div class="rr-meta">${meta}</div>` : ''}
+    <button type="button" class="btn btn-sm rr-link" onclick="showLastRegisteredInList()">📋 予約一覧で見る</button>`;
+  el.style.display = 'block';
+}
+
+function _dismissLastRegistration() {
+  lastRegistered = null;
+  _renderLastRegistration();  // 一覧側の印は次に一覧を開いたときの再描画で外れる
+}
+
+/** 予約一覧へ移り、直前に登録したカードが見える条件に合わせて強調表示する */
+function showLastRegisteredInList() {
+  const no  = lastRegistered?.no;
+  const rec = reservations.find(r => r.reservation_no === no);
+  if (!rec) {
+    showToast(`予約No.${no} は一覧に見当たりません（変更・削除された可能性があります）`, 'warning');
+    return;
+  }
+  if (isStored(rec) && !showStored) {
+    showStored = true;
+    const t = document.getElementById('toggleStored');
+    if (t) t.checked = true;
+  }
+  document.getElementById('filterStatus').value = rec.status;
+  _updateProductFilter(rec.status);
+  document.getElementById('filterProduct').value = rec.product_id;
+  document.getElementById('filterStaff').value    = '';
+  document.getElementById('filterDelivery').value = '';
+  switchTab('list');
+  const card = document.querySelector(`.reservation-card[data-rno="${Number(no)}"]`);
+  if (card) card.scrollIntoView({ block: 'center' });
+}
+
+function _setRegisterBusy(busy) {
+  _registering = busy;
+  const btn = document.getElementById('regSubmitBtn');
+  if (!btn) return;
+  btn.disabled    = busy;
+  btn.textContent = busy ? '⏳ 登録中…' : '📝 予約を登録する';
+}
+
 async function registerReservation() {
+  if (_registering) return;
   const staffSel  = document.getElementById('regStaff');
   const staffId   = staffSel.value;
   const staffName = staffSel.options[staffSel.selectedIndex]?.text || '';
@@ -1335,6 +1443,7 @@ async function registerReservation() {
     return;
   }
 
+  _setRegisterBusy(true);
   showLoading();
   try {
     const res = await gasPost('saveReservation', {
@@ -1361,10 +1470,17 @@ async function registerReservation() {
     // レスポンスに reservation が含まれない場合（旧デプロイ等）は従来どおり全件再取得にフォールバック
     await loadReservations();
 
+    // v3.0.5: 入力欄は空になるので、登録した内容をフォームの上に残す
+    _noteLastRegistration(res.data.reservation_no, {
+      salon_name: salonName, product_id: productId, quantity: qty,
+      delivery_method: delivery, staff_name: staffName
+    });
+
   } catch(e) {
     await _onWriteError(e, 'reservations');  // v1.25.1: 結果不明は一覧を読み直して確認
   } finally {
     hideLoading();
+    _setRegisterBusy(false);
   }
 }
 
@@ -1490,11 +1606,16 @@ function renderList() {
     const notesInline = r.notes
       ? `<span class="rc-notes" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:0;padding:1px 4px">📝 ${esc(r.notes)}</span>` : '';
 
+    // v3.0.5: 予約登録タブの「直前の登録」と同じ予約に印を付ける
+    const isJust   = lastRegistered && lastRegistered.no === r.reservation_no;
+    const justMark = isJust ? `<span class="rc-just">直前の登録</span>` : '';
+
     return `
-      <div class="reservation-card status-${esc(r.status)} ${cardEditable}" ${cardClick}>
+      <div class="reservation-card status-${esc(r.status)} ${cardEditable}${isJust ? ' just-registered' : ''}" data-rno="${r.reservation_no}" ${cardClick}>
         <div class="rc-row1">
           ${checkbox}
           <span class="rc-no">No.${r.reservation_no}</span>
+          ${justMark}
           <span class="rc-salon">${esc(r.salon_name)}</span>
           ${statusBadge}
           <div class="rc-actions">${actions}</div>
@@ -3323,6 +3444,14 @@ function _ykClearResolvedRegistration(pending, result) {
   document.getElementById('stockInfo').style.display = 'none';
   return true;
 }
+// v3.0.5: 結果照会で新規登録の保存を確認できたら、通常の登録と同じく「直前の登録」に残す
+function _ykNoteResolvedRegistration(pending, result) {
+  const a = pending?.args, p = a?.p_payload;
+  if (!result?.success || a?.p_action !== 'saveReservation' || !p || p.reservation_no) return false;
+  if (!Number(result.data?.reservation_no)) return false;
+  _noteLastRegistration(result.data.reservation_no, p);
+  return true;
+}
 async function _ykResolve() {
   try {
     const pending = _ykGetClient().pending();
@@ -3330,11 +3459,12 @@ async function _ykResolve() {
     if (r.state === 'COMMITTED' || r.state === 'REJECTED' || r.state === 'NONE') {
       if (r.state === 'COMMITTED') _ykClearResolvedRegistration(pending, r.result);
       _hideNotice(); await loadReservations();
+      if (r.state === 'COMMITTED') _ykNoteResolvedRegistration(pending, r.result);
       showToast(r.state === 'REJECTED' ? '前の操作は保存されていません。内容を確認してください。' : '保存結果を確認しました。', r.state === 'REJECTED' ? 'warning' : 'success');
     } else {
       _showNotice('結果をまだ確認できません。同じ操作番号のまま再確認できます。新規登録はしないでください。', '同じ操作で再確認', () => {
         showConfirm('元の内容・同じ操作番号で再確認します。すでに保存済みなら再登録はされません。', '再確認する', async () => {
-          try { const result = await _ykGetClient().retryPendingExplicitly(); _ykClearResolvedRegistration(pending, result); await loadReservations(); _hideNotice(); showToast(result.success ? '保存を確認しました。' : '保存されていません。内容と一覧を確認してください。', result.success ? 'success' : 'warning'); }
+          try { const result = await _ykGetClient().retryPendingExplicitly(); _ykClearResolvedRegistration(pending, result); await loadReservations(); _ykNoteResolvedRegistration(pending, result); _hideNotice(); showToast(result.success ? '保存を確認しました。' : '保存されていません。内容と一覧を確認してください。', result.success ? 'success' : 'warning'); }
           catch(e) { _ykPendingNotice(); }
         }, 'btn-primary');
       }, 'warning');
