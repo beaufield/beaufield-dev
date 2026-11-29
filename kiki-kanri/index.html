@@ -658,7 +658,7 @@
     gap: 10px;
     margin-top: 20px;
   }
-  [data-loan-extension] .form-modal { max-height: 100%; overflow-y: auto; }
+  [data-loan-extension] .form-modal, [data-device-status] .form-modal { max-height: 100%; overflow-y: auto; }
 /* 長い入力値もスマホの枠内で文字として表示する。 */
 .device-name, .detail-hero-name, .info-val, .content .card, .form-section { overflow-wrap: anywhere; }
 </style>
@@ -670,7 +670,7 @@
 
 <script>
 // ========== APP VERSION ==========
-const APP_VERSION = 'v1.19.0';
+const APP_VERSION = 'v1.19.1';
 const PORTAL_URL  = 'https://beaufield.github.io/beaufield-dev/';
 
 // ========== DATA STORE ==========
@@ -683,8 +683,6 @@ let db = {
   makers: [],
   labels: [],
   nextDeviceId: 1,
-  nextRepId: 1,
-  nextMakerId: 1,
 };
 
 function showLoading() {
@@ -723,7 +721,8 @@ function _handleSessionInvalid() {
 // 入力フォーム・確認ダイアログ・送信中は、画面の作り直しで入力を消さない。
 const FORM_VIEWS = new Set(['loanForm', 'returnForm', 'registerForm', 'editDevice', 'scanner']);
 function isEditingNow_() {
-  return registrationSaving || FORM_VIEWS.has(currentView) || !!document.getElementById('form-modal-overlay');
+  return registrationSaving || FORM_VIEWS.has(currentView) || !!document.getElementById('form-modal-overlay') ||
+    !!document.getElementById('new-maker')?.value || !!document.getElementById('new-rep')?.value;
 }
 
 // 送信前にこの端末の通行証の期限を確かめる。切れていれば通信せずに案内する。
@@ -859,11 +858,13 @@ function normalizeDB_(data) {
     loanTo: text(l.loanTo),
     salesRep: text(l.salesRep),
     returnDueDate: text(l.returnDueDate),
+    imageUrl: text(l.imageUrl),
   }));
   const list = v => Array.isArray(v) ? v : [];
   return Object.assign({}, src, {
     devices, loans,
     salesReps: list(src.salesReps), makers: list(src.makers), labels: list(src.labels),
+    deviceStatusHistory: list(src.deviceStatusHistory),
   });
 }
 
@@ -1047,6 +1048,8 @@ let registrationSaving = false;
 const pendingLoanRequests = new Map();
 const pendingProductRegistrations = new Map();
 const confirmedLoanIds = new Map();
+const pendingDeviceStatus = new Map();
+const pendingMasterAdds = new Map();
 const labelPrintBatches = new Map();
 
 // 最新の状態と食い違って拒否されたときは、一覧を自動で取り直す。
@@ -1061,6 +1064,9 @@ function showRegistrationError(error) {
     TIMEOUT: '登録結果を確認できませんでした。通信が戻ったら同じ内容で再試行してください。',
     CONNECTION_ERROR: '登録結果を確認できませんでした。通信を確認して同じ内容で再試行してください。',
     STATE_CONFLICT: 'ほかの方の操作などで、機器の状態が変わっていたため登録できませんでした。最新の状態を読み込みます。',
+    RETURN_SCREEN_OUTDATED: '返却結果が未登録の場合は、商品詳細から返却画面を開き直してください。旧版の場合はポータルから最新版を開いてください。',
+    RETURN_BEFORE_LOAN: '返却日は貸出日以降の日付を入力してください。',
+    DEVICE_STATUS_SCREEN_OUTDATED: 'ポータルから貸出管理の最新版を開き、サーバーとの接続を確認してから操作してください。',
     DATE_UNCHANGED: '現在と異なる返却予定日を入力してください。',
     LABEL_UNAVAILABLE: 'このラベルは使用済みか、まだ使えない状態です。最新のラベル一覧を読み込みます。',
     LABEL_SCREEN_OUTDATED: 'ポータルから貸出管理の最新版を開き直してください。',
@@ -1119,7 +1125,7 @@ async function refreshAfterConflict_(code) {
   } else if (currentView === 'registerForm') {
     refreshLabelOptions_();
     showToast('ラベルの一覧を最新にしました。もう一度選んでください', 'warn');
-  } else if (document.getElementById('form-modal-overlay')) {
+  } else if (document.querySelector('#form-modal-overlay[data-loan-extension]')) {
     closeFormModal();
     rerenderKeepScroll_();
     showToast('最新の状態に更新しました。商品の現在の状態を確認してください', 'warn');
@@ -1619,6 +1625,7 @@ function renderDeviceDetail() {
   const history = db.loans.filter(l => l.deviceId === device.id).reverse().sort((a,b) => String(b.date).localeCompare(String(a.date)));
   const confirmed = history.find(l => String(l.id) === confirmedLoanId_(device.id));
   const pendingTypes = pendingLoanTypes_(device.id);
+  const currentLoan = device.status === '貸出中' ? latestLoanMovement_(device.id) : null;
 
   return `
   <div class="header">
@@ -1638,8 +1645,10 @@ function renderDeviceDetail() {
       ${[device.imageUrl, device.imageUrl2, device.imageUrl3].filter(Boolean).map((url, i) => `<a href="${htmlEscape(safeImageUrl(url))}" target="_blank" rel="noopener" style="display:inline-block;margin-top:8px;margin-right:6px;padding:8px 14px;background:var(--bg-card);border:1px solid var(--border);border-radius:8px;font-size:14px;color:var(--text-main);text-decoration:none;">📷 画像${htmlEscape(i+1)}</a>`).join('')}
     </div>
 
+    ${device.notes ? `<div class="info-row"><span class="info-key">商品備考</span><span class="info-val">${htmlEscape(device.notes)}</span></div>` : ''}
     ${viewData.productRegistration ? renderProductRegistrationResult_(device) : ''}
     ${confirmed ? renderLoanResult_(device, confirmed) : ''}
+    ${renderPendingDeviceStatus_(device)}
     ${pendingTypes.length ? `<div class="card loan-pending">
       <p id="loan-pending-detail" style="margin-bottom:8px;">前回の登録結果を確認できます。</p>
       ${pendingTypes.map(type => `<button class="btn btn-outline loan-action" aria-describedby="loan-pending-detail" onclick="openPendingLoan_(${htmlNumber(device.id)}, '${type}')">前回の${loanOperationName_(type)}を開く</button>`).join('')}
@@ -1651,7 +1660,7 @@ function renderDeviceDetail() {
       <div class="info-row"><span class="info-key">担当者</span><span class="info-val">${htmlEscape(device.salesRep||'—')}</span></div>
       <div class="info-row"><span class="info-key">貸出日</span><span class="info-val">${htmlEscape(fmtDate(device.loanDate))}</span></div>
       <div class="info-row"><span class="info-key">返却予定</span><span class="info-val" style="${htmlEscape(isOverdue(device)?'color:var(--danger);font-weight:700;':'')}">${htmlEscape(device.returnDueDate ? fmtDate(device.returnDueDate) : '未定')}</span></div>
-      ${device.notes ? `<div class="info-row"><span class="info-key">備考</span><span class="info-val">${htmlEscape(device.notes)}</span></div>` : ''}
+      ${currentLoan?.type === '貸出' ? renderLoanEvidence_(currentLoan) : ''}
     </div>
     ${pendingTypes.length ? '' : `
     <button class="btn btn-primary loan-action" style="margin-bottom:8px;" onclick="navigate('returnForm', {deviceId:${htmlNumber(device.id)}})">返却登録する</button>
@@ -1662,8 +1671,8 @@ function renderDeviceDetail() {
     </div>
     ` : `
     ${pendingTypes.length ? '' : `<button class="btn btn-outline loan-action" style="margin-bottom:8px;" onclick="navigate('loanForm', {deviceId:${htmlNumber(device.id)}})">この商品を貸出登録する</button>`}
-    ${device.type === 'メーカー借入' ? `<button class="btn" style="margin-bottom:8px;background:none;border:1px solid var(--primary);color:var(--primary);width:100%;" onclick="showMakerReturnModal(${htmlNumber(device.id)})">メーカーへ返却する</button>` : ''}
-    <button class="btn" style="margin-bottom:12px;background:none;border:1px solid var(--danger);color:var(--danger);width:100%;" onclick="showDisposeModal(${htmlNumber(device.id)})">この商品を廃棄登録する</button>
+    ${device.type === 'メーカー借入' ? `<button class="btn" style="margin-bottom:8px;background:none;border:1px solid var(--primary);color:var(--primary);width:100%;" onclick="showDeviceStatusModal_(${htmlNumber(device.id)}, 'makerReturn')">メーカーへ返却する</button>` : ''}
+    <button class="btn" style="margin-bottom:12px;background:none;border:1px solid var(--danger);color:var(--danger);width:100%;" onclick="showDeviceStatusModal_(${htmlNumber(device.id)}, 'dispose')">この商品を廃棄登録する</button>
     `}
 
     ${history.length > 0 ? `
@@ -1674,13 +1683,26 @@ function renderDeviceDetail() {
         <span class="history-type ${htmlEscape(l.type==='貸出'?'loan':l.type==='延長'?'ext':'ret')}">${htmlEscape(l.type)}</span>
         <div class="history-detail">
           ${l.type==='貸出' ? `${htmlEscape(fmtDate(l.date))} ・ ${htmlEscape(l.loanTo||'—')} ・ ${htmlEscape(l.salesRep||'—')}` : l.type==='延長' ? `${htmlEscape(fmtDate(l.date))} ・ ${htmlEscape(extensionDateChange_(l))}` : `${htmlEscape(fmtDate(l.date))} 返却`}
+          ${l.type === '貸出' || l.type === '返却' ? renderLoanEvidence_(l) : ''}
         </div>
       </div>`).join('')}
     </div>` : ''}
+    ${renderDeviceStatusHistory_(device)}
     <div style="margin-top:12px;">
       <button class="btn" style="background:none;border:1px solid var(--border);color:var(--text-main);width:100%;" onclick="navigate('editDevice', {deviceId:${htmlNumber(device.id)}})">✏️ 商品情報を編集する</button>
     </div>
   </div>`;
+}
+
+function latestLoanMovement_(deviceId) {
+  return db.loans.slice().reverse().find(loan => loan.deviceId === deviceId && (loan.type === '貸出' || loan.type === '返却'));
+}
+
+function renderLoanEvidence_(loan) {
+  const url = safeImageUrl(loan.imageUrl);
+  const kind = loan.type === '返却' ? '返却' : '貸出';
+  return `${loan.notes ? `<div>${kind}備考 ${htmlEscape(loan.notes)}</div>` : ''}
+    ${url ? `<a href="${htmlEscape(url)}" target="_blank" rel="noopener">${kind}時の写真を開く</a>` : ''}`;
 }
 
 function extensionOldDate_(loan) {
@@ -1710,6 +1732,7 @@ function renderLoanResult_(device, loan) {
   return `<section class="card loan-result" aria-labelledby="loan-result-title">
     <div class="card-header"><h2 class="card-title" id="loan-result-title" tabindex="-1">${htmlEscape(title)}</h2></div>
     ${rows.map(([label, value]) => `<div class="info-row"><span class="info-key">${htmlEscape(label)}</span><span class="info-val">${htmlEscape(value)}</span></div>`).join('')}
+    ${!isExtension ? renderLoanEvidence_(loan) : ''}
   </section>`;
 }
 
@@ -1800,6 +1823,7 @@ async function submitLoan(deviceId) {
   if (registrationSaving) return;
   const pending = readPendingLoan(loanPendingKey(deviceId, '貸出'));
   if (pending) return runLoanOperation_(deviceId, '貸出', 'check');
+  if (!db.protectedDeviceWrites) { showRegistrationError(new Error('DEVICE_STATUS_SCREEN_OUTDATED')); return; }
   const operator = currentUser ? currentUser.name : '';
   const salon = document.getElementById('f-salon').value.trim();
   const rep = document.getElementById('f-rep').value;
@@ -1839,6 +1863,13 @@ function renderReturnForm() {
   const device = db.devices.find(d => d.id === viewData.deviceId);
   if (!device) return '';
   const draft = readPendingLoan(loanPendingKey(device.id, '返却'))?.loan;
+  // 表示後に一覧が自動更新されても、返却フォームが指していた貸出記録を使う。
+  const targetLoan = viewData.returnLoan ??= {
+    loanTo: device.loanTo,
+    expectedLoanDate: String(device.loanDate || ''),
+    expectedLoanId: String(latestLoanMovement_(device.id)?.id ?? ''),
+  };
+  const loanDate = String(draft?.expectedLoanDate ?? targetLoan.expectedLoanDate).replace(/\//g, '-');
 
   return `
   <div class="header">
@@ -1850,7 +1881,7 @@ function renderReturnForm() {
     <div class="card" style="padding:14px 16px;margin-bottom:16px;">
       <div style="font-size:12px;color:var(--text-sub);margin-bottom:2px;">${htmlEscape(device.labelId)}</div>
       <div style="font-size:17px;font-weight:700;">${htmlEscape(device.name)}</div>
-      <div style="font-size:13px;color:var(--text-sub);margin-top:4px;">${htmlEscape(draft?.loanTo ?? device.loanTo)} より返却</div>
+      <div style="font-size:13px;color:var(--text-sub);margin-top:4px;">${htmlEscape(draft?.loanTo ?? targetLoan.loanTo)} より返却${loanDate ? ' ・ 貸出日 ' + htmlEscape(fmtDate(loanDate)) : ''}</div>
     </div>
 
     <fieldset class="loan-fields" id="loan-fields" ${draft ? 'disabled' : ''}>
@@ -1860,7 +1891,7 @@ function renderReturnForm() {
     </div>
     <div class="form-section">
       <div class="form-label">返却日</div>
-      <input class="form-input" id="f-retdate" type="date" value="${htmlEscape(draft?.date || today())}">
+      <input class="form-input" id="f-retdate" type="date" min="${htmlEscape(loanDate)}" value="${htmlEscape(draft?.date || today())}">
     </div>
     <div class="form-section">
       <div class="form-label">備考</div>
@@ -1875,8 +1906,16 @@ async function submitReturn(deviceId) {
   if (registrationSaving) return;
   const pending = readPendingLoan(loanPendingKey(deviceId, '返却'));
   if (pending) return runLoanOperation_(deviceId, '返却', 'check');
+  if (!db.protectedDeviceWrites) { showRegistrationError(new Error('DEVICE_STATUS_SCREEN_OUTDATED')); return; }
+  const targetLoan = viewData.returnLoan;
+  if (!targetLoan) return;
   const operator = currentUser ? currentUser.name : '';
   const retdate = document.getElementById('f-retdate').value || today();
+  const loanDate = targetLoan.expectedLoanDate.replace(/\//g, '-');
+  if (/^\d{4}-\d{2}-\d{2}$/.test(loanDate) && retdate < loanDate) {
+    showRegistrationError(new Error('RETURN_BEFORE_LOAN'));
+    return;
+  }
   const notes = document.getElementById('f-notes').value.trim();
 
   const device = db.devices.find(d => d.id === deviceId);
@@ -1887,7 +1926,7 @@ async function submitReturn(deviceId) {
     labelId: device.labelId,
     deviceName: device.name,
     type: '返却',
-    loanTo: device.loanTo,
+    ...targetLoan,
     date: retdate,
     notes,
     registeredBy: operator,
@@ -2300,7 +2339,7 @@ async function saveNewMakerIfNeeded(selectId, inputId) {
     const response = await apiPost('saveMaker', { name, active: true });
     const savedMaker = response.result?.maker;
     if (!savedMaker?.id) throw new Error('CONNECTION_ERROR');
-    db.makers.push(savedMaker);
+    upsertMaster_(db.makers, savedMaker);
   }
   return name;
 }
@@ -2505,6 +2544,12 @@ function renderEditDevice() {
   const device = db.devices.find(d => d.id === viewData.deviceId);
   if (!device) return '<div class="content"><p>商品が見つかりません</p></div>';
   const isMaker = device.type === 'メーカー借入';
+  const initial = viewData.editOriginal = {
+    name: String(device.name || '').trim(), type: device.type || '自社資産', maker: device.maker || '',
+    makerReturnDueDate: String(device.makerReturnDueDate || '').split('T')[0].replace(/\//g, '-'),
+    notes: String(device.notes || '').trim(),
+  };
+  const activeMakers = (db.makers || []).filter(m => m.active);
   return `
   <div class="header">
     <div style="display:flex;gap:6px;"><button class="header-back" onclick="goBack()">← 戻る</button><button class="header-back" onclick="resetTo('home')">🏠</button></div>
@@ -2536,7 +2581,8 @@ function renderEditDevice() {
       <div class="form-label">メーカー名</div>
       <select class="form-select" id="f-edit-maker" onchange="onMakerSelectChange('f-edit-maker','f-edit-maker-new')">
         <option value="">選択してください</option>
-        ${(db.makers||[]).filter(m => m.active).map(m => `<option value="${htmlEscape(m.name)}"${htmlEscape(m.name === (device.maker||'') ? ' selected' : '')}>${htmlEscape(m.name)}</option>`).join('')}
+        ${initial.maker && !activeMakers.some(m => m.name === initial.maker) ? `<option value="${htmlEscape(initial.maker)}" selected>${htmlEscape(initial.maker)}（現在の設定）</option>` : ''}
+        ${activeMakers.map(m => `<option value="${htmlEscape(m.name)}"${m.name === initial.maker ? ' selected' : ''}>${htmlEscape(m.name)}</option>`).join('')}
         <option value="__new__">＋ 新しいメーカーを追加...</option>
       </select>
       <input class="form-input" id="f-edit-maker-new" placeholder="メーカー名を入力" style="display:none;margin-top:8px;">
@@ -2544,7 +2590,7 @@ function renderEditDevice() {
     <div class="form-section" id="edit-maker-due-section" style="${htmlEscape(isMaker ? '' : 'display:none;')}">
       <div class="form-label">メーカー返却期限 <span style="color:var(--text-sub);font-weight:400;">(未定の場合は空欄)</span></div>
       <div class="date-input-row">
-        <input class="form-input" id="f-edit-maker-due" type="date" value="${htmlEscape(device.makerReturnDueDate ? String(device.makerReturnDueDate).split('T')[0].replace(/\//g,'-') : '')}" oninput="syncDateClearBtn('f-edit-maker-due')">
+        <input class="form-input" id="f-edit-maker-due" type="date" value="${htmlEscape(initial.makerReturnDueDate)}" oninput="syncDateClearBtn('f-edit-maker-due')">
         <button type="button" class="date-clear-btn" id="f-edit-maker-due-clear" onclick="clearDateInput('f-edit-maker-due')"${htmlEscape(device.makerReturnDueDate ? '' : ' disabled')}>クリア</button>
       </div>
     </div>
@@ -2596,16 +2642,24 @@ async function submitEditDevice(deviceId) {
   if (!name) { showToast('商品名を入力してください', 'error'); return; }
   const target = db.devices.find(d => d.id === deviceId);
   if (!target) { showRegistrationError(new Error('NOT_FOUND')); return; }
-  const device = { ...target };
+  const original = viewData.editOriginal;
+  if (!original) return;
+  const device = {id: deviceId, _op: 'edit'};
+  const makerSelection = document.getElementById('f-edit-maker').value;
+  if (makerSelection === '__new__' && !document.getElementById('f-edit-maker-new').value.trim()) {
+    showRegistrationError(new Error('メーカー名を入力してください。'));
+    return;
+  }
   beginRegistration();
   try {
     const imageUrls = await uploadPendingImages('edit');
-    const maker = await saveNewMakerIfNeeded('f-edit-maker', 'f-edit-maker-new');
-    device.name = name;
-    device.type = type;
-    device.maker = maker;
-    device.makerReturnDueDate = type === 'メーカー借入' ? (makerDue || null) : null;
-    device.notes = notes;
+    if (name !== original.name) device.name = name;
+    if (type !== original.type) device.type = type;
+    if (makerSelection !== original.maker) device.maker = await saveNewMakerIfNeeded('f-edit-maker', 'f-edit-maker-new');
+    if (type === 'メーカー借入' ? makerDue !== original.makerReturnDueDate : type !== original.type) {
+      device.makerReturnDueDate = type === 'メーカー借入' ? makerDue : '';
+    }
+    if (notes !== original.notes) device.notes = notes;
     const urlKeys = ['imageUrl', 'imageUrl2', 'imageUrl3'];
     const cleared  = clearedSlots['edit'] || {};
     urlKeys.forEach((key, i) => {
@@ -2613,7 +2667,7 @@ async function submitEditDevice(deviceId) {
       else if (cleared[i]) device[key] = null;
     });
     // 編集は商品情報だけを送る。状態・貸出先などはサーバー側の最新値を保つ（古い画面で上書きしない）。
-    const res = await apiPost('saveDevice', Object.assign({}, device, { _op: 'edit' }));
+    const res = await apiPost('saveDevice', device);
     const saved = res.result?.device;
     if (!saved?.id) throw new Error('CONNECTION_ERROR');
     Object.assign(target, normalizeDB_({ devices: [saved] }).devices[0]);
@@ -2628,141 +2682,195 @@ async function submitEditDevice(deviceId) {
 }
 
 // ========== DISPOSE / MAKER RETURN ==========
+const DEVICE_STATUS_UI = {
+  dispose: {type:'廃棄', title:'廃棄登録', from:'社内', to:'廃棄', dateLabel:'廃棄日'},
+  makerReturn: {type:'メーカー返却', title:'メーカー返却登録', from:'社内', to:'メーカー返却済', dateLabel:'返却日'},
+  restoreDisposal: {type:'廃棄取消', title:'廃棄の取り消し', from:'廃棄', to:'社内'},
+  restoreMaker: {type:'メーカー返却取消', title:'メーカー返却の取り消し', from:'メーカー返却済', to:'社内'},
+};
+
 function closeFormModal() {
   const el = document.getElementById('form-modal-overlay');
   if (!el) return;
-  if (el.dataset.loanExtension) document.getElementById('app').inert = false;
+  if (el.dataset.loanExtension || el.dataset.deviceStatus) document.getElementById('app').inert = false;
   el.remove();
 }
 
-function showDisposeModal(deviceId) {
-  const activeReps = db.salesReps.filter(r => r.active);
-  const lastOp = getLastOperator();
-  const el = document.createElement('div');
-  el.id = 'form-modal-overlay';
-  el.className = 'form-modal-overlay';
-  el.innerHTML = `
-    <div class="form-modal">
-      <div class="form-modal-title">廃棄登録</div>
-      <div class="form-section">
-        <div class="form-label">操作者 <span class="required" style="color:var(--danger);">*</span></div>
-        <select class="form-select" id="modal-dispose-operator">
-          <option value="">選択してください</option>
-          ${activeReps.map(r => `<option value="${htmlEscape(r.name)}"${htmlEscape(r.name === lastOp ? ' selected' : '')}>${htmlEscape(r.name)}</option>`).join('')}
-        </select>
-      </div>
-      <div class="form-section">
-        <div class="form-label">廃棄日 <span class="required" style="color:var(--danger);">*</span></div>
-        <input class="form-input" id="modal-dispose-date" type="date" value="${htmlEscape(today())}">
-      </div>
-      <div class="form-section">
-        <div class="form-label">備考</div>
-        <input class="form-input" id="modal-dispose-notes" placeholder="任意">
-      </div>
-      <div class="form-modal-actions">
-        <button class="btn" style="flex:1;background:#ffffff;border:1px solid var(--border);color:var(--text);" onclick="closeFormModal()">キャンセル</button>
-        <button class="btn btn-primary" style="flex:1;background:var(--danger);border-color:var(--danger);" onclick="submitDispose(${htmlNumber(deviceId)})">廃棄登録する</button>
-      </div>
-    </div>`;
-  document.body.appendChild(el);
+function readTabDraft_(cache, key) {
+  if (cache.has(key)) return cache.get(key);
+  try { return JSON.parse(sessionStorage.getItem(key) || 'null'); } catch (e) { return null; }
 }
 
-// 廃棄・メーカー返却・取り消しの保存。サーバーには状態の変更だけを伝え、
-// 返ってきた最新の機器情報で画面を更新する（古い画面の貸出先などで上書きしない）。
-async function saveDeviceStatus_(deviceId, op, fields, successMessage, onSuccess) {
-  if (registrationSaving) return;
-  if (!_getBfSession()) { showRegistrationError(new Error('SESSION_INVALID')); return; }
-  const target = db.devices.find(d => d.id === deviceId);
-  if (!target) { showRegistrationError(new Error('NOT_FOUND')); return; }
-  beginRegistration();
+function writeTabDraft_(cache, key, value) {
+  if (value) cache.set(key, value);
+  else cache.delete(key);
   try {
-    const res = await apiPost('saveDevice', Object.assign({}, target, fields, { _op: op }));
-    const saved = res.result?.device;
-    if (!saved?.id) throw new Error('CONNECTION_ERROR');
-    delete saved._op;
-    Object.assign(target, normalizeDB_({ devices: [saved] }).devices[0]);
-    saveDBCache();
-    showToast(successMessage, 'success');
-    onSuccess();
-  } catch (e) {
-    showRegistrationError(e);
-  } finally {
-    endRegistration();
-  }
+    if (value) sessionStorage.setItem(key, JSON.stringify(value));
+    else sessionStorage.removeItem(key);
+  } catch (e) { /* 保存できない端末では、開いているタブのメモリーを利用する。 */ }
 }
 
-async function submitDispose(deviceId) {
-  const operator = document.getElementById('modal-dispose-operator').value;
-  const date = document.getElementById('modal-dispose-date').value;
-  const notes = document.getElementById('modal-dispose-notes').value.trim();
-  if (!operator) { showToast('操作者を選択してください', 'error'); return; }
-  if (!date) { showToast('廃棄日を入力してください', 'error'); return; }
-  saveLastOperator(operator);
-  closeFormModal();
-  await saveDeviceStatus_(deviceId, 'dispose',
-    { status: '廃棄', disposalDate: date, disposeNotes: notes || null, disposalBy: operator },
-    '廃棄登録しました', () => { viewStack = []; currentView = 'home'; viewData = {}; render(); });
+function deviceStatusKey_(deviceId, op) {
+  return 'lending_device_status_' + currentUser.user_id + '_' + deviceId + '_' + op;
 }
 
-async function confirmRestore(deviceId) {
-  if (!confirm('廃棄を取り消して「社内」に戻しますか？')) return;
-  await saveDeviceStatus_(deviceId, 'restore',
-    { status: '社内', disposalDate: null, disposeNotes: null },
-    '廃棄を取り消しました', () => render());
+function renderPendingDeviceStatus_(device) {
+  return Object.entries(DEVICE_STATUS_UI).filter(([op]) => readTabDraft_(pendingDeviceStatus, deviceStatusKey_(device.id, op)))
+    .map(([op, move]) => `<button type="button" class="btn btn-outline" onclick="showDeviceStatusModal_(${htmlNumber(device.id)}, '${op}')">前回の${move.title}結果を確認</button>`).join('');
 }
 
-function showMakerReturnModal(deviceId) {
-  const activeReps = db.salesReps.filter(r => r.active);
-  const lastOp = getLastOperator();
+function showDeviceStatusModal_(deviceId, op) {
+  if (registrationSaving || document.getElementById('form-modal-overlay')) return;
+  if (!db.protectedDeviceWrites) { showRegistrationError(new Error('DEVICE_STATUS_SCREEN_OUTDATED')); return; }
+  const device = db.devices.find(d => d.id === deviceId);
+  if (!device) return;
+  const move = DEVICE_STATUS_UI[op];
+  const key = deviceStatusKey_(deviceId, op);
+  let pending = readTabDraft_(pendingDeviceStatus, key);
+  if (!pending && device.status !== move.from) { showRegistrationError(new Error('STATE_CONFLICT')); return; }
+  const operators = db.salesReps.filter(r => r.active).map(r => r.name);
+  const operator = pending?.operator || getLastOperator();
+  if (pending?.operator && !operators.includes(pending.operator)) operators.push(pending.operator);
+  const expectedRevision = String(device.statusRevision ?? '');
   const el = document.createElement('div');
   el.id = 'form-modal-overlay';
   el.className = 'form-modal-overlay';
+  el.dataset.deviceStatus = 'true';
   el.innerHTML = `
-    <div class="form-modal">
-      <div class="form-modal-title">メーカー返却登録</div>
-      <div class="form-section">
-        <div class="form-label">操作者 <span class="required" style="color:var(--danger);">*</span></div>
-        <select class="form-select" id="modal-maker-operator">
-          <option value="">選択してください</option>
-          ${activeReps.map(r => `<option value="${htmlEscape(r.name)}"${htmlEscape(r.name === lastOp ? ' selected' : '')}>${htmlEscape(r.name)}</option>`).join('')}
-        </select>
-      </div>
-      <div class="form-section">
-        <div class="form-label">返却日 <span class="required" style="color:var(--danger);">*</span></div>
-        <input class="form-input" id="modal-maker-date" type="date" value="${htmlEscape(today())}">
-      </div>
-      <div class="form-section">
-        <div class="form-label">備考</div>
-        <input class="form-input" id="modal-maker-notes" placeholder="任意">
-      </div>
+    <div class="form-modal" role="dialog" aria-modal="true" aria-labelledby="device-status-title">
+      <div class="form-modal-title" id="device-status-title">${move.title}</div>
+      <p>${htmlEscape(device.name)}（${htmlEscape(device.labelId)}）</p>
+      <fieldset class="loan-fields" id="device-status-fields"${pending ? ' disabled' : ''}>
+      ${move.dateLabel ? `
+        <div class="form-section">
+          <label class="form-label" for="device-status-operator">操作者 <span class="required">*</span></label>
+          <select class="form-select" id="device-status-operator">
+            <option value="">選択してください</option>
+            ${operators.map(name => `<option value="${htmlEscape(name)}"${name === operator ? ' selected' : ''}>${htmlEscape(name)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-section">
+          <label class="form-label" for="device-status-date">${move.dateLabel} <span class="required">*</span></label>
+          <input class="form-input" id="device-status-date" type="date" value="${htmlEscape(pending?.date || today())}">
+        </div>
+        <div class="form-section">
+          <label class="form-label" for="device-status-notes">備考</label>
+          <input class="form-input" id="device-status-notes" placeholder="任意" value="${htmlEscape(pending?.notes || '')}">
+        </div>` : `<p>${move.from}から「社内」に戻します。</p>`}
+      </fieldset>
+      <p id="device-status-result" role="status"></p>
+      <p id="registration-error" role="alert"></p>
       <div class="form-modal-actions">
-        <button class="btn" style="flex:1;background:#ffffff;border:1px solid var(--border);color:var(--text);" onclick="closeFormModal()">キャンセル</button>
-        <button class="btn btn-primary" style="flex:1;" onclick="submitMakerReturn(${htmlNumber(deviceId)})">返却登録する</button>
+        <button type="button" class="btn btn-outline" id="device-status-close">${pending ? '閉じる' : 'キャンセル'}</button>
+        <button type="button" class="btn btn-primary" id="device-status-save">${pending ? '登録結果を確認' : move.title + 'を確定する'}</button>
       </div>
+      <button type="button" class="btn btn-outline" id="device-status-retry" hidden>同じ内容で再試行</button>
     </div>`;
+  const fields = el.querySelector('#device-status-fields');
+  const save = el.querySelector('#device-status-save');
+  const retry = el.querySelector('#device-status-retry');
+  const close = el.querySelector('#device-status-close');
+  const result = el.querySelector('#device-status-result');
+  close.onclick = () => { closeFormModal(); rerenderKeepScroll_(); };
+
+  async function run(action) {
+    if (registrationSaving) return;
+    if (_getBfSession()?.user_id !== currentUser.user_id) { showRegistrationError(new Error('SESSION_INVALID')); return; }
+    if (!pending) {
+      const date = move.dateLabel ? el.querySelector('#device-status-date').value : today();
+      const operator = el.querySelector('#device-status-operator')?.value || '';
+      if (move.dateLabel && (!date || !operator)) {
+        showRegistrationError(new Error(`${move.dateLabel}と操作者を入力してください。`));
+        return;
+      }
+      if (operator) saveLastOperator(operator);
+      pending = {id:deviceId, op, expectedRevision, requestId:newRegistrationId_(), date, operator,
+        notes:el.querySelector('#device-status-notes')?.value.trim() || ''};
+      writeTabDraft_(pendingDeviceStatus, key, pending);
+    }
+    beginRegistration({overlay:false});
+    fields.disabled = save.disabled = retry.disabled = close.disabled = true;
+    const active = action === 'retry' ? retry : save;
+    active.textContent = action === 'check' ? '登録結果を確認中…' : '保存中…';
+    result.textContent = '';
+    let receipt, saved, failure, canRetry = false, reopen = false;
+    try {
+      if (action === 'check') {
+        const data = await apiGet();
+        if (!Array.isArray(data?.deviceStatusHistory)) throw new Error('CONNECTION_ERROR');
+        const latest = normalizeDB_(data);
+        receipt = latest.deviceStatusHistory.find(row => row.id === pending.requestId);
+        saved = latest.devices.find(d => d.id === deviceId);
+        if (receipt && (!saved || String(receipt.deviceId) !== String(deviceId) || receipt.type !== move.type)) {
+          receipt = null;
+          throw new Error('REQUEST_CONFLICT');
+        }
+        db = latest;
+        lastDBLoadAt = Date.now();
+        canRetry = !!saved && saved.status === move.from && String(saved.statusRevision ?? '') === pending.expectedRevision;
+        if (!receipt && !canRetry) throw new Error('STATE_CONFLICT');
+      } else {
+        const response = await apiPost('saveDeviceStatus', pending);
+        const {device: stored, record} = response.result || {};
+        if (String(stored?.id) !== String(deviceId) || record?.id !== pending.requestId || record.type !== move.type) {
+          throw new Error('CONNECTION_ERROR');
+        }
+        saved = normalizeDB_({devices:[stored]}).devices[0];
+        db.devices = db.devices.map(d => d.id === saved.id ? saved : d);
+        if (!db.deviceStatusHistory.some(row => row.id === record.id)) db.deviceStatusHistory.push(record);
+        receipt = record;
+      }
+      saveDBCache();
+    } catch (e) {
+      failure = e;
+      reopen = ['STATE_CONFLICT', 'NOT_FOUND', 'REQUEST_CONFLICT'].includes(e.message);
+      if (reopen || ['INVALID_REQUEST', 'FORBIDDEN', 'SCHEMA_MISMATCH'].includes(e.message)) {
+        writeTabDraft_(pendingDeviceStatus, key, null);
+        pending = null;
+      }
+    } finally { endRegistration(); }
+    close.disabled = false;
+    retry.disabled = false;
+    retry.hidden = !canRetry || !!receipt;
+    retry.textContent = '同じ内容で再試行';
+    if (receipt) {
+      writeTabDraft_(pendingDeviceStatus, key, null);
+      pending = null;
+      save.hidden = true;
+      close.textContent = '閉じる';
+      result.textContent = `${receipt.deviceName || device.name}の${move.title}を確認しました。${fmtDate(receipt.date)} ・ ${move.to}` +
+        (saved.status !== move.to ? `（現在は「${saved.status}」）` : '');
+      close.focus();
+      return;
+    }
+    fields.disabled = !!pending || reopen;
+    save.disabled = reopen;
+    save.textContent = pending ? '登録結果を確認' : move.title + 'を確定する';
+    close.textContent = pending || reopen ? '閉じる' : 'キャンセル';
+    if (failure) {
+      if (pending && !['AUTH_UNAVAILABLE', 'SESSION_INVALID'].includes(failure.message)) {
+        document.getElementById('registration-error').textContent = '登録結果が未確認です。通信が戻ったら「登録結果を確認」を押してください。';
+      } else showRegistrationError(failure);
+    } else if (canRetry) {
+      result.textContent = '今回の登録はまだ見つかりません。同じ内容で再試行できます。';
+      retry.focus();
+    }
+  }
+  save.onclick = () => run(pending ? 'check' : 'save');
+  retry.onclick = () => run('retry');
+  document.getElementById('app').inert = true;
   document.body.appendChild(el);
+  (pending ? save : el.querySelector('#device-status-operator') || save).focus();
 }
 
-async function submitMakerReturn(deviceId) {
-  const operator = document.getElementById('modal-maker-operator').value;
-  const date = document.getElementById('modal-maker-date').value;
-  const notes = document.getElementById('modal-maker-notes').value.trim();
-  if (!operator) { showToast('操作者を選択してください', 'error'); return; }
-  if (!date) { showToast('返却日を入力してください', 'error'); return; }
-  saveLastOperator(operator);
-  closeFormModal();
-  await saveDeviceStatus_(deviceId, 'makerReturn',
-    { status: 'メーカー返却済', makerReturnDate: date, makerReturnNotes: notes || null, makerReturnBy: operator },
-    'メーカー返却済みとして登録しました', () => { viewStack = []; currentView = 'home'; viewData = {}; render(); });
+function renderDeviceStatusHistory_(device) {
+  const records = (db.deviceStatusHistory || []).filter(row => String(row.deviceId) === String(device.id)).reverse();
+  if (!records.length) return '';
+  return `<div class="section-title">商品状態の履歴</div><div class="card">${records.map(row => `
+    <div class="history-item"><span class="history-type ret">${htmlEscape(row.type)}</span>
+    <div class="history-detail">${htmlEscape(fmtDate(row.date))} ・ ${htmlEscape(row.registeredBy)}
+      ${row.notes ? `<div>${htmlEscape(row.notes)}</div>` : ''}</div></div>`).join('')}</div>`;
 }
-
-async function confirmRestoreMaker(deviceId) {
-  if (!confirm('メーカー返却を取り消して「社内」に戻しますか？')) return;
-  await saveDeviceStatus_(deviceId, 'restore',
-    { status: '社内', makerReturnDate: null, makerReturnNotes: null },
-    'メーカー返却を取り消しました', () => render());
-}
-
 
 // ========== EXTEND DUE DATE ==========
 function showExtendDueDateModal(deviceId) {
@@ -2771,8 +2879,7 @@ function showExtendDueDateModal(deviceId) {
   if (!device) return;
   const pending = readPendingLoan(loanPendingKey(deviceId, '延長'));
   if (!pending && device.status !== '貸出中') return;
-  const latestMovement = db.loans.slice().reverse().find(l =>
-    l.deviceId === deviceId && (l.type === '貸出' || l.type === '返却'));
+  const latestMovement = latestLoanMovement_(deviceId);
   // ダイアログを開いた時点で表示した貸出先・予定日を、保存時の照合に使う。
   const draft = pending?.loan || {
     deviceId,
@@ -2841,16 +2948,18 @@ function renderMakerReturnedDevices() {
             <div style="font-size:16px;font-weight:700;">${htmlEscape(d.name)}</div>
             <div style="font-size:12px;color:var(--text-sub);margin-top:2px;">${htmlEscape(d.type)}${htmlEscape(d.maker ? ' ・ ' + d.maker : '')}</div>
           </div>
-          <button class="btn" style="flex-shrink:0;width:120px;background:none;border:1px solid var(--text-sub);color:var(--text-sub);font-size:12px;padding:5px 0;" onclick="confirmRestoreMaker(${htmlNumber(d.id)})">返却を取り消す</button>
+          <button class="btn" style="flex-shrink:0;width:120px;background:none;border:1px solid var(--text-sub);color:var(--text-sub);font-size:12px;padding:5px 0;" onclick="showDeviceStatusModal_(${htmlNumber(d.id)}, 'restoreMaker')">返却を取り消す</button>
         </div>
         ${d.makerReturnDate ? `<div style="font-size:12px;color:var(--text-sub);margin-bottom:6px;">返却日: ${htmlEscape(fmtDate(d.makerReturnDate))}${htmlEscape(d.makerReturnBy ? ' ・ ' + d.makerReturnBy : '')}${htmlEscape(d.makerReturnNotes ? ' ・ ' + d.makerReturnNotes : '')}</div>` : ''}
+        ${renderPendingDeviceStatus_(d)}
         ${history.length > 0 ? `
         <div style="border-top:1px solid var(--border);padding-top:8px;margin-top:4px;">
           <div style="font-size:11px;color:var(--text-sub);margin-bottom:4px;">貸出履歴</div>
           ${history.map(l => `
           <div class="history-item">
             <span class="history-type ${htmlEscape(l.type==='貸出'?'loan':'ret')}">${htmlEscape(l.type)}</span>
-            <div class="history-detail">${htmlEscape(l.type==='貸出' ? fmtDate(l.date) + ' ・ ' + (l.loanTo||'—') + ' ・ ' + (l.salesRep||'—') : fmtDate(l.date) + ' 返却')}</div>
+            <div class="history-detail">${htmlEscape(l.type==='貸出' ? fmtDate(l.date) + ' ・ ' + (l.loanTo||'—') + ' ・ ' + (l.salesRep||'—') : l.type === '延長' ? fmtDate(l.date) + ' ・ ' + extensionDateChange_(l) : fmtDate(l.date) + ' 返却')}
+              ${l.type === '貸出' || l.type === '返却' ? renderLoanEvidence_(l) : ''}</div>
           </div>`).join('')}
         </div>` : ''}
       </div>`;
@@ -2877,16 +2986,18 @@ function renderDisposedDevices() {
             <div style="font-size:16px;font-weight:700;">${htmlEscape(d.name)}</div>
             <div style="font-size:12px;color:var(--text-sub);margin-top:2px;">${htmlEscape(d.type)}${htmlEscape(d.maker ? ' ・ ' + d.maker : '')}</div>
           </div>
-          <button class="btn" style="flex-shrink:0;width:120px;background:none;border:1px solid var(--text-sub);color:var(--text-sub);font-size:12px;padding:5px 0;" onclick="confirmRestore(${htmlNumber(d.id)})">廃棄を取り消す</button>
+          <button class="btn" style="flex-shrink:0;width:120px;background:none;border:1px solid var(--text-sub);color:var(--text-sub);font-size:12px;padding:5px 0;" onclick="showDeviceStatusModal_(${htmlNumber(d.id)}, 'restoreDisposal')">廃棄を取り消す</button>
         </div>
         ${d.disposalDate ? `<div style="font-size:12px;color:var(--text-sub);margin-bottom:6px;">廃棄日: ${htmlEscape(fmtDate(d.disposalDate))}${htmlEscape(d.disposalBy ? ' ・ ' + d.disposalBy : '')}${htmlEscape(d.disposeNotes ? ' ・ ' + d.disposeNotes : '')}</div>` : ''}
+        ${renderPendingDeviceStatus_(d)}
         ${history.length > 0 ? `
         <div style="border-top:1px solid var(--border);padding-top:8px;margin-top:4px;">
           <div style="font-size:11px;color:var(--text-sub);margin-bottom:4px;">貸出履歴</div>
           ${history.map(l => `
           <div class="history-item">
             <span class="history-type ${htmlEscape(l.type==='貸出'?'loan':'ret')}">${htmlEscape(l.type)}</span>
-            <div class="history-detail">${htmlEscape(l.type==='貸出' ? fmtDate(l.date) + ' ・ ' + (l.loanTo||'—') + ' ・ ' + (l.salesRep||'—') : fmtDate(l.date) + ' 返却')}</div>
+            <div class="history-detail">${htmlEscape(l.type==='貸出' ? fmtDate(l.date) + ' ・ ' + (l.loanTo||'—') + ' ・ ' + (l.salesRep||'—') : l.type === '延長' ? fmtDate(l.date) + ' ・ ' + extensionDateChange_(l) : fmtDate(l.date) + ' 返却')}
+              ${l.type === '貸出' || l.type === '返却' ? renderLoanEvidence_(l) : ''}</div>
           </div>`).join('')}
         </div>` : ''}
       </div>`;
@@ -2986,71 +3097,102 @@ function renderSalesReps() {
       ${db.salesReps.map(r => `
       <div class="device-item" style="cursor:default;">
         <div style="flex:1;font-size:15px;font-weight:500;">${htmlEscape(r.name)}</div>
-        <button onclick="toggleRepSales(${htmlNumber(r.id)})" style="border:none;background:${htmlEscape(r.isSales?'var(--primary)':'var(--border)')};color:${htmlEscape(r.isSales?'#fff':'var(--text-sub)')};padding:5px 12px;border-radius:20px;font-size:12px;font-weight:600;cursor:pointer;margin-right:4px;">${htmlEscape(r.isSales?'営業✓':'営業')}</button>
-        <button onclick="toggleRep(${htmlNumber(r.id)})" style="border:none;background:${htmlEscape(r.active?'var(--in)':'var(--border)')};color:${htmlEscape(r.active?'var(--in-text)':'var(--text-sub)')};padding:5px 12px;border-radius:20px;font-size:12px;font-weight:600;cursor:pointer;">${htmlEscape(r.active?'有効':'無効')}</button>
-        <button onclick="deleteRep(${htmlNumber(r.id)})" style="border:none;background:none;color:var(--text-sub);padding:4px 8px;font-size:18px;cursor:pointer;margin-left:4px;">×</button>
+        <button onclick="toggleMaster_('rep', ${htmlNumber(r.id)}, 'isSales')" style="border:none;background:${htmlEscape(r.isSales?'var(--primary)':'var(--border)')};color:${htmlEscape(r.isSales?'#fff':'var(--text-sub)')};padding:5px 12px;border-radius:20px;font-size:12px;font-weight:600;cursor:pointer;margin-right:4px;">${htmlEscape(r.isSales?'営業✓':'営業')}</button>
+        <button onclick="toggleMaster_('rep', ${htmlNumber(r.id)}, 'active')" style="border:none;background:${htmlEscape(r.active?'var(--in)':'var(--border)')};color:${htmlEscape(r.active?'var(--in-text)':'var(--text-sub)')};padding:5px 12px;border-radius:20px;font-size:12px;font-weight:600;cursor:pointer;">${htmlEscape(r.active?'有効':'無効')}</button>
+        <button onclick="deleteMaster_('rep', ${htmlNumber(r.id)})" style="border:none;background:none;color:var(--text-sub);padding:4px 8px;font-size:18px;cursor:pointer;margin-left:4px;">×</button>
       </div>`).join('')}
     </div>
 
-    <div class="form-section">
-      <div class="form-label">新しい担当者を追加</div>
-      <div class="scanner-label-input">
-        <input class="form-input" id="new-rep" placeholder="氏名を入力">
-        <button onclick="addRep()">追加</button>
-      </div>
-    </div>
+    ${renderMasterAdd_('rep')}
   </div>`;
 }
 
-async function toggleRep(id) {
-  const rep = db.salesReps.find(r => r.id === id);
-  if (rep) rep.active = !rep.active;
-  showLoading();
+// マスターの画面は、サーバーから確定した行が返った後に更新する。
+const MASTER_FORM = {
+  rep: {list:'salesReps', save:'saveSalesRep', remove:'deleteSalesRep', input:'new-rep', label:'担当者', placeholder:'氏名を入力'},
+  maker: {list:'makers', save:'saveMaker', remove:'deleteMaker', input:'new-maker', label:'メーカー', placeholder:'メーカー名を入力'},
+};
+
+function renderMasterAdd_(kind) {
+  const form = MASTER_FORM[kind];
+  return `<div class="form-section">
+    <label class="form-label" for="${form.input}">新しい${form.label}を追加</label>
+    <form class="scanner-label-input" onsubmit="event.preventDefault();addMaster_('${kind}')">
+      <input class="form-input" id="${form.input}" placeholder="${form.placeholder}" autocomplete="off" maxlength="100" required>
+      <button type="submit" id="master-add-button">追加</button>
+    </form>
+    <p id="master-result" role="status">${htmlEscape(viewData.masterResult || '')}</p>
+    <p id="registration-error" role="alert"></p>
+  </div>`;
+}
+
+function upsertMaster_(list, saved) {
+  const index = list.findIndex(row => String(row.id) === String(saved.id));
+  if (index === -1) list.push(saved);
+  else list[index] = saved;
+}
+
+async function runMasterMutation_(kind, mode, payload, draftKey) {
+  if (registrationSaving) return;
+  if (_getBfSession()?.user_id !== currentUser.user_id) { showRegistrationError(new Error('SESSION_INVALID')); return; }
+  if (!db.protectedDeviceWrites) { showRegistrationError(new Error('DEVICE_STATUS_SCREEN_OUTDATED')); return; }
+  const form = MASTER_FORM[kind];
+  const button = document.getElementById('master-add-button');
+  const input = document.getElementById(form.input);
+  const formButtons = [...document.querySelectorAll('#app button')];
+  beginRegistration({overlay:mode !== 'add'});
+  viewData.masterResult = '';
+  document.getElementById('master-result').textContent = '';
+  formButtons.forEach(control => { control.disabled = true; });
+  if (mode === 'add') { button.textContent = '追加中…'; input.disabled = true; }
   try {
-    await apiPost('saveSalesRep', rep);
+    const response = await apiPost(mode === 'remove' ? form.remove : form.save, payload);
+    if (mode === 'remove') {
+      db[form.list] = db[form.list].filter(row => String(row.id) !== String(payload.id));
+      viewData.masterResult = `${form.label}を削除しました。`;
+    } else {
+      const saved = response.result?.[kind];
+      if (!saved?.id) throw new Error('CONNECTION_ERROR');
+      upsertMaster_(db[form.list], saved);
+      if (mode === 'add') {
+        writeTabDraft_(pendingMasterAdds, draftKey, null);
+        const existing = response.result.existing && kind === 'maker';
+        viewData.masterResult = `${saved.name} は${existing ? '登録済みです' : '追加済みです'}${existing && !saved.active ? '（無効）' : ''}。`;
+      } else viewData.masterResult = `${saved.name} の設定を保存しました。`;
+    }
+    saveDBCache();
     render();
-  } catch(e) {} finally {
-    hideLoading();
+    if (mode === 'add') document.getElementById(form.input)?.focus();
+  } catch (e) {
+    if (mode === 'add' && ['INVALID_REQUEST','REQUEST_CONFLICT'].includes(e.message)) {
+      writeTabDraft_(pendingMasterAdds, draftKey, null);
+    }
+    showRegistrationError(e);
+  } finally {
+    formButtons.forEach(control => { control.disabled = false; });
+    if (mode === 'add') { input.disabled = false; button.textContent = '追加'; }
+    endRegistration();
   }
 }
 
-async function toggleRepSales(id) {
-  const rep = db.salesReps.find(r => r.id === id);
-  if (rep) rep.isSales = !rep.isSales;
-  showLoading();
-  try {
-    await apiPost('saveSalesRep', rep);
-    render();
-  } catch(e) {} finally {
-    hideLoading();
-  }
-}
-
-async function deleteRep(id) {
-  if (!confirm('この担当者を削除しますか？')) return;
-  db.salesReps = db.salesReps.filter(r => r.id !== id);
-  showLoading();
-  try {
-    await apiPost('deleteSalesRep', { id });
-    render();
-  } catch(e) {} finally {
-    hideLoading();
-  }
-}
-
-async function addRep() {
-  const name = document.getElementById('new-rep').value.trim();
+function addMaster_(kind) {
+  if (registrationSaving) return;
+  const form = MASTER_FORM[kind];
+  const name = document.getElementById(form.input).value.trim();
   if (!name) return;
-  const newRep = { id: db.nextRepId++, name, active: true, isSales: false };
-  db.salesReps.push(newRep);
-  showLoading();
-  try {
-    await apiPost('saveSalesRep', newRep);
-    showToast('追加しました ✓', 'success');
-    render();
-  } catch(e) {} finally {
-    hideLoading();
-  }
+  const key = 'lending_master_add_' + JSON.stringify([currentUser.user_id, kind, name]);
+  const pending = readTabDraft_(pendingMasterAdds, key) || {name, requestId:newRegistrationId_()};
+  writeTabDraft_(pendingMasterAdds, key, pending);
+  return runMasterMutation_(kind, 'add', pending, key);
+}
+
+function toggleMaster_(kind, id, field) {
+  const row = db[MASTER_FORM[kind].list].find(record => String(record.id) === String(id));
+  if (row) return runMasterMutation_(kind, 'edit', {id, [field]:!row[field]});
+}
+
+function deleteMaster_(kind, id) {
+  if (confirm(`この${MASTER_FORM[kind].label}を削除しますか？`)) return runMasterMutation_(kind, 'remove', {id});
 }
 
 // ========== LABEL POOL ==========
@@ -3312,59 +3454,15 @@ function renderMakers() {
       ${(db.makers||[]).map(m => `
       <div class="device-item" style="cursor:default;">
         <div style="flex:1;font-size:15px;font-weight:500;">${htmlEscape(m.name)}</div>
-        <button onclick="toggleMaker(${htmlNumber(m.id)})" style="border:none;background:${htmlEscape(m.active?'var(--in)':'var(--border)')};color:${htmlEscape(m.active?'var(--in-text)':'var(--text-sub)')};padding:5px 12px;border-radius:20px;font-size:12px;font-weight:600;cursor:pointer;">${htmlEscape(m.active?'有効':'無効')}</button>
-        <button onclick="deleteMaker(${htmlNumber(m.id)})" style="border:none;background:none;color:var(--text-sub);padding:4px 8px;font-size:18px;cursor:pointer;margin-left:4px;">×</button>
+        <button onclick="toggleMaster_('maker', ${htmlNumber(m.id)}, 'active')" style="border:none;background:${htmlEscape(m.active?'var(--in)':'var(--border)')};color:${htmlEscape(m.active?'var(--in-text)':'var(--text-sub)')};padding:5px 12px;border-radius:20px;font-size:12px;font-weight:600;cursor:pointer;">${htmlEscape(m.active?'有効':'無効')}</button>
+        <button onclick="deleteMaster_('maker', ${htmlNumber(m.id)})" style="border:none;background:none;color:var(--text-sub);padding:4px 8px;font-size:18px;cursor:pointer;margin-left:4px;">×</button>
       </div>`).join('')}
     </div>
-    <div class="form-section">
-      <div class="form-label">新しいメーカーを追加</div>
-      <div class="scanner-label-input">
-        <input class="form-input" id="new-maker" placeholder="メーカー名を入力">
-        <button onclick="addMaker()">追加</button>
-      </div>
-    </div>
+    ${renderMasterAdd_('maker')}
   </div>`;
 }
 
-async function toggleMaker(id) {
-  const m = (db.makers||[]).find(m => m.id === id);
-  if (m) m.active = !m.active;
-  showLoading();
-  try {
-    await apiPost('saveMaker', m);
-    render();
-  } catch(e) {} finally {
-    hideLoading();
-  }
-}
 
-async function deleteMaker(id) {
-  if (!confirm('このメーカーを削除しますか？')) return;
-  db.makers = (db.makers||[]).filter(m => m.id !== id);
-  showLoading();
-  try {
-    await apiPost('deleteMaker', { id });
-    render();
-  } catch(e) {} finally {
-    hideLoading();
-  }
-}
-
-async function addMaker() {
-  const name = document.getElementById('new-maker').value.trim();
-  if (!name) return;
-  if (!db.makers) db.makers = [];
-  const newMaker = { id: db.nextMakerId++, name, active: true };
-  db.makers.push(newMaker);
-  showLoading();
-  try {
-    await apiPost('saveMaker', newMaker);
-    showToast('追加しました ✓', 'success');
-    render();
-  } catch(e) {} finally {
-    hideLoading();
-  }
-}
 
 function exportCSV() {
   const rows = [['LabelID','商品名','区分','メーカー','状態','貸出先','貸出日','返却予定日','営業担当','備考','メーカー返却期限','廃棄日','廃棄操作者','メーカー返却日','メーカー返却操作者']];
@@ -3607,10 +3705,7 @@ function clearPendingLoan(key) {
 async function prepareLoanRequest_(key, loan) {
   const imageUrl = loan.type === '貸出' ? await uploadPendingImage('loan') : null;
   const target = { id: loan.deviceId };
-  if (imageUrl) {
-    target.imageUrl = imageUrl;
-    loan.imageUrl = imageUrl;
-  }
+  if (imageUrl) loan.imageUrl = imageUrl;
   const requestId = newRegistrationId_();
   const pending = {requestId, device: target, loan};
   pendingLoanRequests.set(key, pending);
@@ -3630,7 +3725,8 @@ async function saveLoanOperation_(key, pending) {
     response = await apiPost('saveLoanTransaction', pending);
   } catch (e) {
     // サーバーが登録を拒否した場合は入力修正を許可し、通信断やタイムアウト時は同じIDを保持する。
-    if (['INVALID_REQUEST', 'STATE_CONFLICT', 'NOT_FOUND', 'REQUEST_CONFLICT', 'SCHEMA_MISMATCH', 'FORBIDDEN', 'DATE_UNCHANGED'].includes(e.message)) {
+    if (['INVALID_REQUEST', 'STATE_CONFLICT', 'NOT_FOUND', 'REQUEST_CONFLICT', 'SCHEMA_MISMATCH', 'FORBIDDEN', 'DATE_UNCHANGED',
+      'RETURN_SCREEN_OUTDATED', 'RETURN_BEFORE_LOAN'].includes(e.message)) {
       clearPendingLoan(key);
     }
     throw e;
