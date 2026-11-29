@@ -7,7 +7,7 @@
 <meta name="robots" content="noindex">
 <title>棚卸し</title>
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" integrity="sha384-c9d8RFSL+u3exBOJ4Yp3HUJXS4znl9f+z66d1y54ig+ea249SpqR+w1wyvXz/lk+" crossorigin="anonymous" defer></script>
-<script src="core.js"></script>
+<script src="core.js?rev=61499e4eee69"></script>
 <style>
   :root {
     --primary: #C9A96E; --primary-dark: #A87C3E; --header-bg: #1C1C1E;
@@ -108,9 +108,29 @@
   .modes button { min-height: 54px; border: 2px solid var(--border); background: #fff; border-radius: 12px; font-weight: 700; font-size: 15px; }
   .modes button.on { border-color: var(--primary-dark); background: #FBF5EA; }
 
+  /* 数量入力の主操作は縦画面で常に見えるようにし、履歴だけ別に開く。 */
+  .sheet-body:has(.qty-entry) { max-height: 100%; padding: 10px 12px max(10px,env(safe-area-inset-bottom)); }
+  .qty-entry { display: grid; gap: 6px; }
+  .qty-entry .q-name { font-size: 17px; overflow-wrap: anywhere; }
+  .qty-meta, .qty-actions { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+  .qty-meta { font-size: 13px; color: #47534d; }
+  .qty-meta button { flex: none; background: transparent; color: #264b3a; border: 0; padding: 6px; text-decoration: underline; }
+  .qty-entry .keys, .qty-entry .modes, .qty-entry p, .qty-entry .btn { margin: 0; }
+  .qty-entry .keys { gap: 5px; }
+  .qty-entry .keys button { min-height: 38px; height: clamp(38px, 7dvh, 52px); font-size: 21px; color: #17241e; }
+  .qty-entry .modes button { min-height: 38px; }
+  .qty-entry .q-val { min-height: 0; padding: 2px; font-size: 32px; }
+  .qty-entry .qty-preview { font-size: 14px; line-height: 1.3; }
+  .qty-actions .btn { min-height: 42px; width: auto; flex: 1; padding: 6px; }
+  .qty-actions .pri { flex: 2; }
+  .qty-entry .pri:disabled { opacity: .48; }
+  #scanBox.jan-reading #qr-shaded-region { display: none !important; }
+  #scanBox.jan-reading video { object-fit: contain; }
+  #scanBox .jan-guide { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); border: 2px solid #fff; border-radius: 6px; pointer-events: none; box-shadow: 0 0 0 150vmax rgba(0,0,0,.17); }
   /* 確認ダイアログ */
   .modal { position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.4); display: flex; align-items: center; justify-content: center; padding: 20px; }
   .modal-box { background: #fff; border-radius: 14px; width: 100%; max-width: 420px; padding: 18px; }
+  .modal-box { max-height: 94dvh; overflow-y: auto; }
   .modal-box h3 { margin: 0 0 8px; font-size: 18px; }
   .modal-box p { margin: 0 0 10px; white-space: pre-wrap; line-height: 1.5; }
 
@@ -145,6 +165,9 @@
   .scan-tools button { flex: 1; min-height: 44px; border-radius: 9px; border: 0; background: #2C2C2E; color: #fff; font: inherit; font-size: 14px; }
   .scan-tools button.on { background: #e4ca97; color: #1c1c1e; }
   .work-stage + .work-stage { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+  .tier-options { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tier-options button, .tier-qr { border: 1px solid #aab3ab; border-radius: 8px; background: white; color: #24382d; font: inherit; min-height: 40px; padding: 5px 10px; }
+  .tier-options button[aria-pressed="true"] { background: #254b37; color: white; font-weight: 700; }
   .work-stage h3 { margin: 0 0 6px; font-size: 16px; }
 
   #toast { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 90; background: rgba(28,28,30,.92); color: #fff;
@@ -218,7 +241,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.3.0';
+const APP_VERSION = 'v0.4.0';
 const C = window.StCore;
 const STOCK = C.STOCK;
 const SESSION_KEY = 'bf_session';
@@ -260,12 +283,23 @@ function toast(msg, type) {
   clearTimeout(toast._t); toast._t = setTimeout(() => { t.className = ''; }, type === 'error' ? 3500 : 1800);
 }
 let audioCtx = null;
+function enableScanAudio() {
+  // iOSではカメラの認識コールバックより前に、利用者のタップで音を有効化する。
+  try {
+    audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state !== 'running') audioCtx.resume().catch(() => {});
+    const silent = audioCtx.createBufferSource();
+    silent.buffer = audioCtx.createBuffer(1, 1, audioCtx.sampleRate);
+    silent.connect(audioCtx.destination);
+    silent.start();
+  } catch {}
+}
 function beep(ok) {
   try {
     audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
     const o = audioCtx.createOscillator(), g = audioCtx.createGain();
-    o.frequency.value = ok ? 1320 : 330; g.gain.value = 0.08;
-    o.connect(g); g.connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime + (ok ? 0.09 : 0.25));
+    o.frequency.value = ok ? 1320 : 330; g.gain.value = 0.16;
+    o.connect(g); g.connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime + (ok ? 0.14 : 0.25));
   } catch (e) {}
   try { if (navigator.vibrate) navigator.vibrate(ok ? 40 : [60, 60, 60]); } catch (e) {}
 }
@@ -687,16 +721,12 @@ function totals() {
   const inScope = S.shelves.filter(s => s.inScope);
   return { total, counted, shelves: inScope.length, done: inScope.filter(s => s.status === 'done').length };
 }
-function statusHtml(it, place) {
-  const here = S.view.byKey.get(it.code + '|' + place);
+function statusHtml(it) {
+  // 進捗・提出と同じ商品コード単位で判定する。数量0の現物確認も計数済み。
   const all = S.view.byCode.get(it.code);
-  const other = all ? all.total - (here ? here.qty : 0) : 0;
-  let h = here ? `<div class="st-done">済 ${num(here.qty)}</div>` : `<div class="st-none">未</div>`;
-  if (all && other && all.n > (here ? here.n : 0)) {
-    const lbl = Object.keys(all.places).filter(p => p !== place).map(p => C.placeLabel(p)).join('・');
-    h += `<div class="st-other">＋${esc(lbl)} ${num(other)}</div>`;
-  }
-  if ((here && here.pending) || (all && all.pending)) h += `<div class="st-pend">未送信</div>`;
+  let h = all ? `<div class="st-done">計数済み</div><div>合計 <b>${num(all.total)} ${esc(it.unit)}</b></div>`
+    : '<div class="st-none">未計数</div>';
+  if (all?.pending) h += '<div class="st-pend">端末保存・送信待ち</div>';
   if (isAdmin() && S.pref.showBook) h += `<div class="st-other">帳簿 ${it.book == null ? '－' : num(it.book)}</div>`;
   return h;
 }
@@ -988,7 +1018,7 @@ SCREENS.history = async () => {
 /* ============================================================
    数量入力（S6）と読み取り後の流れ
 ============================================================ */
-function openSheet(html) { $('sheetBody').innerHTML = html; $('sheet').classList.remove('hidden'); }
+function openSheet(html) { $('sheetBody').innerHTML = html; $('sheetBody').scrollTop = 0; $('sheet').classList.remove('hidden'); }
 function closeSheet() { $('sheet').classList.add('hidden'); $('sheetBody').innerHTML = ''; if (scan.active) scan.resume(); else render(); }
 
 // item を place で数える。method: list/search/scan/manual_jan
@@ -1132,6 +1162,87 @@ function openManualJan(place, onRead = code => handleJan(code, 'manual_jan', pla
 /* ============================================================
    スキャン（S5）
 ============================================================ */
+// カメラの画素は端末内で処理する。補助部品の取得に失敗した端末は従来の読取で続ける。
+let janEnginePromise;
+function loadJanEngine() {
+  if (janEnginePromise) return janEnginePromise;
+  const base = 'https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/';
+  janEnginePromise = (async () => {
+    if (!window.ZXingWASM) await new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = base + 'iife/reader/index.js';
+      script.integrity = 'sha384-QC47FHUZO+87u+i1QFMWvAoMht+5U93AEmyo0I+tluiuxSUcR0G02y4UmyeNbXd4';
+      script.crossOrigin = 'anonymous';
+      script.onload = resolve;
+      script.onerror = reject;
+      document.head.appendChild(script);
+    });
+    const response = await fetch(base + 'reader/zxing_reader.wasm', {
+      integrity: 'sha384-pc5cHGVwxCvsKoXkI2jWwv5Y4qmxJ0sK8BYkUrw9qnsiEeigyY7LB5ytovj8A6PR'
+    });
+    if (!response.ok) throw Error('JAN reader unavailable');
+    await ZXingWASM.prepareZXingModule({ overrides: { wasmBinary: await response.arrayBuffer() }, fireImmediately: true });
+    return ZXingWASM;
+  })().catch(() => { janEnginePromise = null; return null; });
+  return janEnginePromise;
+}
+async function readJanFrame(engine, ctx, video, guide) {
+  // センサーの全幅を表示し、黒い余白を除いた映像の中央にガイドを描く。
+  const rect = video.getBoundingClientRect();
+  const scale = Math.min(rect.width / video.videoWidth, rect.height / video.videoHeight);
+  if (!Number.isFinite(scale) || scale <= 0) return [];
+  const w = video.videoWidth * .94;
+  const h = Math.min(video.videoHeight * .30, w * .38);
+  guide.style.width = Math.round(w * scale) + 'px';
+  guide.style.height = Math.round(h * scale) + 'px';
+  const x = (video.videoWidth - w) / 2, y = (video.videoHeight - h) / 2;
+  const canvas = ctx.canvas;
+  const width = Math.min(1600, Math.round(w)), height = Math.max(1, Math.round(h * width / w));
+  if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+  ctx.drawImage(video, x, y, w, h, 0, 0, width, height);
+  const options = { formats: ['EAN-13','EAN-8','UPC-A'], tryHarder: true, maxNumberOfSymbols: 4 };
+  const decode = async (left, top, dw, dh) => {
+    const hits = await engine.readBarcodes(ctx.getImageData(left, top, dw, dh), options);
+    return hits.filter(hit => C.eanCheckOk(hit.text)).map(hit => hit.text);
+  };
+  const codes = await decode(0, 0, width, height);
+  if (codes.length) return codes;
+  return decode(Math.floor(width * .10), Math.floor(height * .25), Math.max(1,Math.floor(width * .80)), Math.max(1,Math.floor(height * .50)));
+}
+function cameraCallbacks(reader, product) {
+  let engine, guide, busy = false, lastFrame = -Infinity;
+  const ctx = document.createElement('canvas').getContext('2d', {willReadFrequently:true});
+  const current = () => scan.reader === reader && scan.active;
+  if (product) loadJanEngine().then(result => { engine = result; });
+  return async defaultCode => {
+    if (!current() || scan.camera !== 'ready' || scan.userPaused || scan.paused || scan.inspecting) return;
+    const video = $('scanBox').querySelector('video');
+    if (!engine || !video?.videoWidth) {
+      if (defaultCode) scan.onDecode(defaultCode); else scan.onMiss?.();
+      return;
+    }
+    if (busy || performance.now() - lastFrame < 110) return;
+    busy = true; lastFrame = performance.now();
+    const mode = scan.mode;
+    try {
+      if (!guide) {
+        guide = document.createElement('div'); guide.className = 'jan-guide';
+        $('scanBox').appendChild(guide); $('scanBox').classList.add('jan-reading');
+      }
+      const codes = await readJanFrame(engine, ctx, video, guide);
+      if (!current() || scan.mode !== mode || scan.userPaused || scan.paused || scan.inspecting) return;
+      if (codes.length > 1) {
+        scan.clearSince = null;
+        if (!scan.multiple) { scan.multiple = true; renderScanner(); }
+        return;
+      }
+      if (scan.multiple) { scan.multiple = false; renderScanner(); }
+      if (codes.length) scan.onDecode(codes[0]); else scan.onMiss?.();
+    } catch {
+      engine = null; guide?.remove(); $('scanBox').classList.remove('jan-reading');
+    } finally { busy = false; }
+  };
+}
 const scan = {
   active: false, reader: null, track: null, torch: false, zoom2: false, paused: false, last: { v: '', t: 0 }, place: '',
   camera: 'idle', starting: null, closing: null,
@@ -1157,10 +1268,10 @@ const scan = {
         return locationQR ? { width: size, height: size }
           : { width: Math.floor(width * 0.86), height: Math.min(height, Math.max(52, Math.floor(height * 0.40))) };
       };
+      const frame = cameraCallbacks(reader, !locationQR);
       this.starting = reader.start({ facingMode: 'environment' },
         { fps: 14, qrbox, videoConstraints: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } } },
-        text => { if (this.reader === reader && this.camera === 'ready') this.onDecode(text); },
-        () => { if (this.reader === reader && this.camera === 'ready') this.onMiss?.(); });
+        text => frame(text), () => frame(null));
       await this.starting;
       if (!this.active || (reader && this.reader !== reader)) return;
       this.camera = 'ready';
@@ -1223,7 +1334,7 @@ const scan = {
   },
   resume() { this.paused = false; this.last.t = Date.now(); },
   close() {
-    this.active = false; this.paused = false;
+    this.active = false; this.paused = false; this.multiple = false; $('scanBox').classList.remove('jan-reading');
     try { if (this.track && this.torch) this.track.applyConstraints({ advanced: [{ torch: false }] }); } catch (e) {}
     this.track = null; this.torch = false; this.zoom2 = false; this.camera = 'idle';
     $('scanner').classList.add('hidden');
@@ -1503,7 +1614,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => flush());
 window.addEventListener('beforeunload', e => { if (S.ops.length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
-<script src="employee.js"></script>
+<script src="employee.js?rev=faa83a66b643"></script>
 <script>boot();</script>
 </body>
 </html>

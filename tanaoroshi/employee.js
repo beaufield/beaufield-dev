@@ -161,26 +161,23 @@ function workControls(place) {
     ? `<p>ここで担当を開始すると、商品を数えられます。</p>
       <button class="btn pri" data-act="claimPlace" data-place="${esc(place)}">${a?.submitted ? "この場所の計数を再開する" : "この場所を担当する"}</button>`
     : "";
-  const tier = place !== STOCK
-    ? `<details class="work-stage"${ti ? " open" : ""}><summary>段を記録する（任意）${ti ? " · " + esc(ti) + "段" : ""}</summary><label>棚札の末尾3桁
-      <input type="text" id="workTier" inputmode="numeric" maxlength="3" value="${esc(ti)}" placeholder="例 001"></label>
-      <button class="btn sec" data-act="scanLocation" data-place="${esc(place)}">棚札QRを読む</button></details>`
-    : "";
+  const tier = place !== STOCK && own ? shelfTierControls(place, ti) : "";
   const count = `<section class="work-stage"><h3>2. 商品を数える</h3>
-    <p>この場所で見つけた商品を数えます。商品一覧から選ぶか、バーコードを読んで数量を入力できます。</p></section>`;
+    <p>「未計数」の商品を確認してください。「計数済み」は入力済みです。別に見つけた現物だけ追加してください。</p></section>`;
   return `<div class="card"><section class="work-stage"><h3>1. 担当を決める</h3><p>${status}</p>${own ? "" : claim}</section>
     ${own ? tier + count : ""}</div>`;
 }
-function bindWorkControls(place) {
-  const t = $("workTier");
-  if (t)
-    t.onchange = () => {
-      const value = t.value.trim();
-      if (value && !/^\d{3}$/.test(value))
-        return toast("段は棚札と同じ3桁で入力してください", "error");
-      cur().params.tier = value;
-      render();
-    };
+function shelfTierControls(place, selected) {
+  // 定位置の段と実際の計数場所の両方を候補に含める。
+  const tiers = new Set(["000", "001", "002"]);
+  for (const i of S.index.list) if (i.shelf === place && i.tier) tiers.add(i.tier);
+  for (const e of S.view.active.values()) if (e.place === place && e.tier) tiers.add(e.tier);
+  if (selected) tiers.add(selected);
+  const buttons = ["", ...[...tiers].sort()].map(t =>
+    `<button data-act="selectShelfTier" data-tier="${esc(t)}" aria-pressed="${t === selected}">${t ? esc(t) + "段" : "この棚を全表示"}</button>`).join("");
+  return `<section class="work-stage"><h3>表示する段</h3><div class="tier-options">${buttons}</div>
+    <p>${selected ? esc(selected) + "段の商品を表示。入力した数量もこの段に記録します。" : "全段の商品を表示。入力した数量は棚単位で記録します。"}</p>
+    <button class="tier-qr" data-act="scanLocation" data-place="${esc(place)}">棚札QRを読む</button></section>`;
 }
 const originalHome = SCREENS.home;
 SCREENS.home = () => {
@@ -203,7 +200,7 @@ SCREENS.shelf = ({ shelf }) => {
   const tier = EMP.tier(shelf);
   const found = new Set(
     [...S.view.active.values()]
-      .filter((e) => e.place === shelf && e.tier === tier)
+      .filter((e) => e.kind === "item" && e.place === shelf && (!tier || e.tier === tier))
       .map((e) => e.code),
   );
   const items = S.index.list.filter(
@@ -214,7 +211,8 @@ SCREENS.shelf = ({ shelf }) => {
   const own = EMP.owns(shelf);
   $("main").innerHTML =
     workControls(shelf) + (own ?
-    `<div class="list">${
+    `<p class="shelf-progress"><b>${esc(C.shelfLabel(shelf))}の対象商品</b>　計数済み ${p.counted}／${p.total} 品</p>
+    <div class="list" aria-label="${esc(tier ? tier + "段の商品" : "棚全体の商品")}">${
       items
         .map(
           (i) =>
@@ -227,20 +225,20 @@ SCREENS.shelf = ({ shelf }) => {
                   " " +
                   esc(S.users[g.userId] || g.userId) +
                   " " +
-                  num(g.qty),
+                  num(g.qty) + esc(i.unit),
               )
               .join(
                 "／",
-              )}</div></div><div class="side">${statusHtml(i, C.location(shelf, tier))}</div></div>`,
+              )}</div></div><div class="side">${statusHtml(i)}</div></div>`,
         )
         .join("") ||
-      '<div class="row">この段の一覧には商品がありません。現物があれば検索して追加してください。</div>'
+      '<div class="row">この場所の商品はまだ一覧にありません。現物はバーコードか商品検索で登録できます。</div>'
     }</div>` : "");
   setChrome(
-    `${C.shelfLabel(shelf)}　済 ${p.counted}／${p.total}`,
+    `${C.shelfLabel(shelf)} · ${tier ? tier + "段" : "全表示"}`,
     own ? `<button class="btn dark" data-act="employeeScan" data-place="${esc(shelf)}">商品バーコードを読む</button><button class="btn sec" data-act="search" data-place="${esc(shelf)}">一覧にない商品を追加</button><button class="btn pri" data-act="submitPlace" data-place="${esc(shelf)}">棚を提出</button>` : "",
   );
-  bindWorkControls(shelf);
+
 };
 const originalStock = SCREENS.stock;
 SCREENS.stock = () => {
@@ -251,7 +249,7 @@ SCREENS.stock = () => {
   }
   originalStock();
   $("main").insertAdjacentHTML("afterbegin", workControls(STOCK));
-  bindWorkControls(STOCK);
+
   setChrome(
     "ストック",
     `<button class="btn dark" data-act="employeeScan" data-place="${STOCK}">商品バーコードを読む</button><button class="btn sec" data-act="search" data-place="${STOCK}">検索して追加</button><button class="btn pri" data-act="submitPlace" data-place="${STOCK}">ストックを提出</button>`,
@@ -293,18 +291,27 @@ openQty = async (item, place, method, janRaw) => {
   const ids = C.groupIds(S.view, item.code, place, tier);
   const here = S.view.byKey.get(item.code + "|" + C.location(place, tier));
   const st = { value: "", mode: ids.length ? "" : "add", saving: false };
-  openSheet(`<div class="q-name">${esc(item.name)}</div><p>${esc(item.code)}・${esc(item.unit)}・今数える場所 <b>${esc(C.placeLabel(C.location(place, tier)))}</b></p>
-    ${sharedHtml(item, place, tier)}${!item.inScope ? '<div class="warnbox">一覧外の商品です。現物の数量を保存し、管理者が対象を確認します。</div>' : ""}
-    ${ids.length ? '<div class="modes"><button data-emode="replace">この場所を数え直す</button><button data-emode="add">未計数の現物を追加で発見</button></div>' : "<p>この場所では新しく記録します。</p>"}
-    <div class="q-val empty" id="employeeValue">数量</div><div class="keys">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 0].map((n) => `<button data-ekey="${n}">${n}</button>`).join("")}<button data-ekey="back">⌫</button><button data-ekey="clear">消去</button></div>
-    <button class="btn sec" id="employeeZero">0個・現物なし</button><p id="employeePreview">数量を入力してください。</p><button class="btn pri" id="employeeSave">端末に保存</button><button class="btn sec" id="employeeCancel">やめる</button>`);
+  const locationLabel = C.placeLabel(C.location(place, tier));
+  openSheet(`<section class="qty-entry"><div class="q-name">${esc(item.name)}</div>
+    <div class="qty-meta"><span>${method === "scan" ? "読取済み · " : ""}${esc(item.code)} · ${esc(locationLabel)} · ${esc(item.unit)}</span><button id="qtyHistory">登録履歴</button></div>
+    ${!item.inScope ? '<p class="qty-preview">一覧外の商品です。保存後に管理者が確認します。</p>' : ""}
+    ${ids.length ? `<p class="qty-preview">この場所に ${num(here?.qty ?? 0)} ${esc(item.unit)} 登録済み</p><div class="modes"><button data-emode="replace">数え直して変更</button><button data-emode="add">見つけた分を追加</button></div>` : ""}
+    <div class="q-val" id="employeeValue" aria-live="polite">数量</div><div class="keys">${[1,2,3,4,5,6,7,8,9,0].map(n => `<button data-ekey="${n}">${n}</button>`).join("")}<button data-ekey="back" aria-label="1桁消す">⌫</button><button data-ekey="clear">消去</button></div>
+    <p class="qty-preview" id="employeePreview"></p>
+    <div class="qty-actions"><button class="btn sec" id="employeeCancel">やめる</button><button class="btn pri" id="employeeSave">数量を保存</button></div></section>`);
+  $("qtyHistory").onclick = () => {
+    const rows = groupRows(item.code);
+    const history = rows.map(g => C.placeLabel(C.location(g.place, g.tier)) + " · " + (S.users[g.userId] || g.userId) + "　" + num(g.qty) + item.unit + (g.pending ? "（送信待ち）" : "")).join("\n");
+    ask(item.name, history || "この商品はまだ登録されていません。", [{ key: "back", label: "数量入力に戻る" }]);
+  };
   const update = () => {
     $("employeeValue").textContent = st.value === "" ? "数量" : st.value;
+    $("employeeSave").disabled = !st.mode || st.value === "" || st.saving;
     const q = Number(st.value);
     $("employeePreview").textContent = !st.mode
       ? "追加か数え直しかを選んでください。"
       : st.value === ""
-        ? "数量を入力してください。"
+        ? "数量を入力。現物がないときは 0 を押してください。" 
         : st.mode === "replace"
           ? `この場所の ${here?.qty || 0} ${item.unit} を ${q} ${item.unit} に変更します。他の場所は変更しません。`
           : `${q} ${item.unit} を追加し、この場所は合計 ${(here?.qty || 0) + q} ${item.unit} になります。`;
@@ -337,16 +344,14 @@ openQty = async (item, place, method, janRaw) => {
           update();
         }),
     );
-  $("employeeZero").onclick = () => {
-    st.value = "0";
-    update();
-  };
+  update();
   $("employeeCancel").onclick = closeSheet;
   $("employeeSave").onclick = async () => {
     if (st.saving) return;
     if (st.value === "" || !st.mode)
       return toast("数量と登録方法を確認してください", "error");
     st.saving = true;
+    update();
     try {
       const q = Number(st.value);
       if (
@@ -374,6 +379,7 @@ openQty = async (item, place, method, janRaw) => {
       }
     } finally {
       st.saving = false;
+      if ($("employeeSave")) update();
     }
   };
 };
@@ -429,6 +435,7 @@ let switchingScanner = false;
 
 scan.open = async function (place) {
   if (this.active || switchingScanner || !requireClaim(place)) return;
+  enableScanAudio();
   const tier = EMP.tier(place);
   switchingScanner = true;
   try {
@@ -457,6 +464,7 @@ scan.open = async function (place) {
 async function openScanner(place, tier, mode) {
   scan.mode = mode;
   scan.tier = tier;
+  scan.lastQuantityJan = "";
   scan.userPaused = false;
   scan.inspecting = false;
   scan.waitingForClear = false;
@@ -477,19 +485,22 @@ async function openScanner(place, tier, mode) {
 function scannerStatus() {
   const location = scan.mode === "location";
   if (scan.camera === "starting") return ["pause", "カメラを準備しています", "許可を求められたらカメラの使用を許可してください。"];
-  if (scan.camera === "error") return ["error", "カメラを使えません", location ? "閉じて棚札の数字を入力できます。" : "下の「JANを手入力」、または棚画面の商品一覧から続けられます。"];
+  if (scan.camera === "error") return ["error", "カメラを使えません", location ? "閉じて棚画面の段ボタンで選べます。" : "下の「JANを手入力」、または棚画面の商品一覧から続けられます。"];
   if (location) return ["ready", "棚札QRを探しています", "棚札のQRを枠に合わせてください。"];
   if (EMP.busy) return ["pause", "処理中", "読取内容を端末に記録しています。"];
   if (scan.userPaused) return ["pause", "カメラの読取を停止中", "かざしても読み取りません。「読取を再開」を押すと続けられます。"];
+  if (scan.multiple) return ["pause", "複数のバーコードが見えています", "数える商品のバーコード1本だけを枠に入れてください。"];
   if (scan.notice) return ["error", scan.notice, "商品を枠から外して再度かざすか、「JANを手入力」を使ってください。"];
-  if (scan.savedCount) return ["ready", scan.savedCount + "個を端末に保存しました",
+  if (scan.savedCount && performance.now() < scan.savedUntil) return ["ready", scan.savedCount + "個を端末に保存しました",
     scan.waitingForClear ? "商品を枠から外すと次の読み取りに進みます。" : "続けるときは次の商品をかざしてください。"];
   if (scan.mode === "tally" && scan.waitingForClear)
     return ["pause", scan.added ? "1個追加しました" : "バーコードを枠から外してください",
       "枠が空くと、次の商品を自動で読み取れる状態になります。"];
   if (scan.paused) return ["pause", "読み取った商品を確認中", "数量を入力するか、入力画面を閉じてください。"];
+  if (scan.mode === "key" && scan.lastQuantityJan)
+    return ["ready", "次の商品をかざしてください", "同じJANを続けて読むときは、一度バーコードを枠から外してください。"];
   return ["ready", "バーコードを探しています",
-    scan.noRead ? "枠にバーコード1本を入れ、反射を避けて少し距離を変えてください。JAN手入力でも続けられます。"
+    scan.noRead ? "1倍で、バーの左右の白い余白まで枠に入れてください。読めないときは「JANを手入力」を押せます。"
       : scan.mode === "tally" ? "1個ずつかざし、読めた商品を枠から外します。" : "商品を1回かざすと数量入力が開きます。"];
 }
 
@@ -541,6 +552,7 @@ async function selectScanMode(mode) {
   if (EMP.busy || scan.inspecting || scan.mode === mode || scan.camera === "starting") return;
   if (!(await commitBeforeLeaving())) return;
   scan.mode = mode;
+  scan.lastQuantityJan = "";
   scan.paused = false;
   scan.notice = "";
   scan.savedCount = 0;
@@ -619,7 +631,14 @@ $("scanManual").onclick = () => {
 scan.onMiss = function () {
   if (!this.active || this.mode === "location" || this.inspecting || this.userPaused || EMP.busy) return;
   const now = performance.now();
-  if (this.mode === "tally" && this.waitingForClear) {
+  if (this.mode === "key" && this.lastQuantityJan && !this.paused) {
+    this.clearSince ??= now;
+    if (now - this.clearSince < barcodeClearMs) return;
+    this.lastQuantityJan = "";
+    this.last.t = 0;
+    this.readySince = now;
+    renderScanner();
+  } else if (this.mode === "tally" && this.waitingForClear) {
     this.clearSince ??= now;
     if (now - this.clearSince < barcodeClearMs) return;
     this.waitingForClear = false;
@@ -660,8 +679,16 @@ scan.onDecode = async function (text, manual = false) {
     return;
   }
   if (this.mode !== "tally") {
+    if (!this.active || this.paused || !C.eanCheckOk(text)) return;
+    this.clearSince = null;
+    const jan = C.janKey(text);
+    if (jan === this.lastQuantityJan) return;
     originalDecode(text);
-    if (this.paused) renderScanner();
+    if (this.paused) {
+      this.lastQuantityJan = jan;
+      this.noRead = false;
+      renderScanner();
+    }
     return;
   }
   if (!this.active || this.inspecting || EMP.busy) return;
@@ -811,6 +838,10 @@ async function saveTally() {
     EMP.draft = { ...d, rows: [], ops: [] };
     rebuildView();
     scan.savedCount = d.ops.length;
+    scan.savedUntil = performance.now() + 1600;
+    scan.readySince = performance.now();
+    scan.noRead = false;
+    setTimeout(() => { if (scan.active) renderScanner(); }, 1650);
     scan.notice = "";
     scan.paused = false;
     flush();
@@ -889,6 +920,10 @@ SCREENS.close = () => {
   }
 };
 Object.assign(ACT, {
+  selectShelfTier: (d) => {
+    cur().params.tier = d.tier;
+    render();
+  },
   scanLocation: async (d) => {
     if (scan.active || !requireClaim(d.place)) return;
     await openScanner(d.place, EMP.tier(d.place), "location");
@@ -1178,12 +1213,12 @@ ACT.resumeTally = async () => {
 // 現場の選択欄も指で押せる大きさに揃える。
 const employeeStyle = document.createElement("style");
 employeeStyle.textContent =
-  "select,#workTier,#devScanCode{font:inherit;font-size:16px;min-height:48px;width:100%;padding:10px;border:1px solid var(--border);border-radius:10px;background:white;color:var(--text);margin:6px 0 12px}.shared-records{margin:8px 0}.hd{grid-template-columns:76px minmax(0,1fr) 72px}.hd-user{min-width:0;max-width:72px}.bottom .btn{padding:10px 8px;white-space:normal;line-height:1.4}";
+  "select,#devScanCode{font:inherit;font-size:16px;min-height:48px;width:100%;padding:10px;border:1px solid var(--border);border-radius:10px;background:white;color:var(--text);margin:6px 0 12px}.shared-records{margin:8px 0}.hd{grid-template-columns:76px minmax(0,1fr) 72px}.hd-user{min-width:0;max-width:72px}.bottom .btn{padding:10px 8px;white-space:normal;line-height:1.4}";
 document.head.appendChild(employeeStyle);
 
-// 段の入力中は自動更新で入力欄を作り直さない。
+// 商品の検索中は入力欄を作り直さない。
 const employeeRenderLight = renderLight;
 renderLight = () => {
-  if (["workTier", "q"].includes(document.activeElement?.id)) return;
+  if (document.activeElement?.id === "q") return;
   employeeRenderLight();
 };
