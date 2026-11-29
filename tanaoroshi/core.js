@@ -207,6 +207,53 @@
   const shelfLabel = s => (s === '' ? '棚番なし' : s === STOCK ? 'ストック' : s + '棚');
   const placeLabel = p => { const [place, tier] = String(p).split('~'); return (place === STOCK ? 'ストック' : place === '' ? '棚番なし' : place + '棚') + (tier ? '・' + tier + '段' : ''); };
 
+  // 小さく縮めた読取枠の輝度分布を比較する。画面全体の明るさの変化は差し引く。
+  function frameMoved(before, after) {
+    if (!before || !after || before.length !== after.length) return false;
+    let shift = 0;
+    for (let i = 0; i < before.length; i++) shift += after[i] - before[i];
+    shift /= before.length;
+    let changed = 0;
+    for (let i = 0; i < before.length; i++) {
+      if (Math.abs(after[i] - before[i] - shift) >= 24) changed++;
+    }
+    return changed >= before.length * 0.24;
+  }
+
+  // 同じ現物の静止中はタイマーだけで再加算しない。試験・実計数で共用する。
+  class TallyGate {
+    constructor(interval, lastJan = '') {
+      this.interval = interval;
+      this.lastJan = lastJan;
+      this.acceptedAt = -Infinity;
+      this.interrupt();
+    }
+    interrupt() {
+      this.previousAt = -Infinity;
+      this.movedAt = -Infinity;
+      this.candidate = '';
+    }
+    observe(jan, moved, now) {
+      if (now - this.previousAt > 900) { this.interrupt(); moved = false; }
+      this.previousAt = now;
+      if (moved) {
+        this.movedAt = now;
+        this.candidate = '';
+      }
+      if (!jan || moved || jan !== this.candidate) {
+        this.candidate = moved ? '' : jan;
+        this.candidateAt = now;
+        return false;
+      }
+      if (now - this.candidateAt < 90) return false;
+      if (jan === this.lastJan && (now - this.acceptedAt < this.interval || now - this.movedAt > 2000)) return false;
+      this.lastJan = jan;
+      this.acceptedAt = now;
+      this.movedAt = -Infinity;
+      return true;
+    }
+  }
+
   // 日本時間の表示（ISO文字列 → 'M/D HH:mm'）
   function fmtJst(iso, withDate) {
     if (!iso) return '';
@@ -220,7 +267,7 @@
   }
 
   return {
-    STOCK, location, groupIds, digits, janKey, eanCheckOk, normSearch, buildItems, lookupJan, searchItems, entryFromRow,
+    frameMoved, TallyGate, STOCK, location, groupIds, digits, janKey, eanCheckOk, normSearch, buildItems, lookupJan, searchItems, entryFromRow,
     computeView, isCounted, shelfProgress, needsDiffCheck, toCsv, uuid, shelfLabel, placeLabel, fmtJst, jstDate,
   };
 });

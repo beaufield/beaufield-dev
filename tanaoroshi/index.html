@@ -7,7 +7,7 @@
 <meta name="robots" content="noindex">
 <title>棚卸し</title>
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" integrity="sha384-c9d8RFSL+u3exBOJ4Yp3HUJXS4znl9f+z66d1y54ig+ea249SpqR+w1wyvXz/lk+" crossorigin="anonymous" defer></script>
-<script src="core.js?rev=a16552dd5374"></script>
+<script src="core.js?rev=38c261835896"></script>
 <style>
   :root {
     --primary: #C9A96E; --primary-dark: #A87C3E; --header-bg: #1C1C1E;
@@ -164,6 +164,8 @@
   .scan-action { flex: 1; min-width: 0; min-height: 44px; padding: 6px 8px; border: 1px solid #9ba9a0; border-radius: 9px; background: #fff; color: #17241e; font: inherit; font-weight: 700; }
   .scan-action.save { background: #20583d; color: #fff; border-color: #20583d; }
   .scan-action:disabled { opacity: .48; }
+  #trialSetting { display: flex; align-items: center; justify-content: space-between; padding-top: 6px; }
+  #tallyInterval { font: inherit; padding: 5px; }
   .tally-options { margin-top: 5px; }
   .tally-options button { flex: 1; border: 0; min-height: 38px; background: #fff; color: #264b3a; font: inherit; font-size: 14px; text-decoration: underline; }
   .tally-options button:disabled { opacity: .45; }
@@ -218,10 +220,16 @@
   <div class="scan-modes" id="scanModes" aria-label="数え方">
     <button type="button" id="scanKeyMode" aria-pressed="true">読んで数量入力</button>
     <button type="button" id="scanTallyMode" aria-pressed="false">1個ずつ自動加算</button>
+    <button type="button" id="scanTrialMode" aria-pressed="false">間隔テスト</button>
   </div>
   <div id="scanBox"></div>
   <div class="scan-panel">
     <p class="scan-status" id="scanStatus" role="status" aria-live="polite"><strong id="scanState"></strong><span id="scanInstruction"></span></p>
+    <div id="trialControls" class="hidden">
+      <p id="trialCounts" class="tally-summary"></p>
+      <div class="tally-actions"><button type="button" class="scan-action" id="trialRun">試験を開始</button><button type="button" class="scan-action" id="trialExport">結果CSV</button></div>
+      <label id="trialSetting">実計数に使う間隔 <select id="tallyInterval"><option value="600">0.6秒</option><option value="1000">1.0秒</option><option value="1400">1.4秒</option></select></label>
+    </div>
     <div id="tallyControls" class="hidden">
       <p id="tallySummary" class="tally-summary"></p>
       <div class="tally-actions">
@@ -248,7 +256,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.6.0';
+const APP_VERSION = 'v0.7.0';
 const DISCONTINUE_REQUEST = '廃番変更依頼';
 const requestsDiscontinue = e => e.kind === 'item' && e.qty === 0 && (e.memo || '').split('\n').includes(DISCONTINUE_REQUEST);
 const C = window.StCore;
@@ -1304,13 +1312,52 @@ async function readJanFrame(engine, ctx, video, guide) {
 function cameraCallbacks(reader, product) {
   let engine, guide, busy = false, lastFrame = -Infinity;
   const ctx = document.createElement('canvas').getContext('2d', {willReadFrequently:true});
-  const current = () => scan.reader === reader && scan.active;
+  const thumb = document.createElement('canvas');
+  thumb.width = 320; thumb.height = 128;
+  const small = thumb.getContext('2d', {willReadFrequently:true});
+  if (small) small.imageSmoothingQuality = 'high';
+  let previous = null, previousEpoch;
+  function motion(video) {
+    if (!small || !video?.videoWidth) return false;
+    const w = video.videoWidth, h = video.videoHeight;
+    small.drawImage(video, w*.15, h*.37, w*.70, h*.26, 0, 0, thumb.width, thumb.height);
+    const rgba = small.getImageData(0, 0, thumb.width, thumb.height).data;
+    // 細いバーが数画素揺れても、箱を交換した扱いにならないよう面積平均を取る。
+    const pixels = new Uint8Array(40 * 16);
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 40; x++) {
+        let sum = 0;
+        for (let dy = 0; dy < 8; dy++) {
+          let pos = ((y * 8 + dy) * thumb.width + x * 8) * 4;
+          for (let dx = 0; dx < 8; dx++, pos += 4) sum += rgba[pos] + 2 * rgba[pos + 1] + rgba[pos + 2];
+        }
+        pixels[y * 40 + x] = sum / 256;
+      }
+    }
+    // 隣り合う区画も平均し、箱全体の移動とバーの縁だけの揺れを区別する。
+    const smooth = new Uint8Array(pixels.length);
+    for (let i = 0; i < pixels.length; i++) {
+      const x = i % 40;
+      smooth[i] = (pixels[x ? i-1 : i] + 2*pixels[i] + pixels[x < 39 ? i+1 : i]) / 4;
+    }
+    const moved = previousEpoch === scan.frameEpoch && C.frameMoved(previous, smooth);
+    previous = smooth; previousEpoch = scan.frameEpoch;
+    return moved;
+  }
+  const current = () => scan.reader === reader && scan.active && !document.hidden;
   if (product) loadJanEngine().then(result => { engine = result; });
   return async defaultCode => {
     if (!current() || scan.camera !== 'ready' || scan.userPaused || scan.paused || scan.inspecting) return;
     const video = $('scanBox').querySelector('video');
+    const tally = scan.mode === 'tally' || scan.mode === 'trial';
+    const epoch = scan.frameEpoch;
+    if (tally && (EMP.busy || performance.now() < scan.settleUntil)) return;
     if (!engine || !video?.videoWidth) {
-      if (defaultCode) scan.onDecode(defaultCode); else scan.onMiss?.();
+      if (tally) {
+        if (performance.now() - lastFrame < 110) return;
+        lastFrame = performance.now();
+        scan.tallyFrame(defaultCode ? [defaultCode] : [], motion(video), lastFrame);
+      } else if (defaultCode) scan.onDecode(defaultCode); else scan.onMiss?.();
       return;
     }
     if (busy || performance.now() - lastFrame < 110) return;
@@ -1321,8 +1368,13 @@ function cameraCallbacks(reader, product) {
         guide = document.createElement('div'); guide.className = 'jan-guide';
         $('scanBox').appendChild(guide); $('scanBox').classList.add('jan-reading');
       }
+      const moved = tally && motion(video);
       const codes = await readJanFrame(engine, ctx, video, guide);
-      if (!current() || scan.mode !== mode || scan.userPaused || scan.paused || scan.inspecting) return;
+      if (!current() || scan.mode !== mode || scan.userPaused || scan.paused || scan.inspecting || scan.frameEpoch !== epoch) return;
+      if (tally) {
+        scan.tallyFrame(codes, moved, lastFrame);
+        return;
+      }
       if (codes.length > 1) {
         scan.clearSince = null;
         if (!scan.multiple) { scan.multiple = true; renderScanner(); }
@@ -1706,7 +1758,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => flush());
 window.addEventListener('beforeunload', e => { if (S.ops.length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
-<script src="employee.js?rev=d5461370f320"></script>
+<script src="employee.js?rev=ffb4881597b2"></script>
 <script>boot();</script>
 </body>
 </html>

@@ -488,6 +488,67 @@ const originalScanOpen = scan.open.bind(scan),
   originalResume = scan.resume.bind(scan);
 const barcodeClearMs = 500;
 let switchingScanner = false;
+const trialIntervals = [600, 1000, 1400];
+const tallyInterval = () => trialIntervals.includes(S.pref.tallyInterval) ? S.pref.tallyInterval : 1000;
+function interruptFrames(settleMs = 0) {
+  scan.frameEpoch = (scan.frameEpoch || 0) + 1;
+  scan.settleUntil = performance.now() + settleMs;
+  scan.liveGate?.interrupt();
+  scan.trial?.gates.forEach(g => g.interrupt());
+}
+function newTrial() {
+  return { gates: trialIntervals.map(ms => new C.TallyGate(ms)), counts: [0,0,0], events: [],
+    started: null, ended: null, lastName: "" };
+}
+scan.tallyFrame = function(codes, moved, now) {
+  if (!this.active || this.userPaused || this.paused || this.inspecting || EMP.busy || document.hidden ||
+      now < this.settleUntil || (this.mode !== "tally" && this.mode !== "trial")) return;
+  const multiple = codes.length > 1;
+  if (this.multiple !== multiple) { this.multiple = multiple; renderScanner(); }
+  if (multiple) { interruptFrames(); return; }
+  const raw = codes[0] || "";
+  const jan = C.eanCheckOk(raw) ? C.janKey(raw) : "";
+  if (jan) this.visibleJan = jan;
+  if (this.mode === "trial") {
+    const trial = this.trial;
+    if (!trial || trial.started == null || trial.ended != null) return;
+    const hits = jan && S.index.byJan.get(jan);
+    let changed = false;
+    trial.gates.forEach((gate, i) => {
+      if (!gate.observe(jan, moved, now) || hits?.length !== 1) return;
+      trial.counts[i]++;
+      trial.lastName = hits[0].name;
+      trial.events.push([Math.round(now - trial.started), trialIntervals[i], trial.counts[i], hits[0].code]);
+      if (trialIntervals[i] === tallyInterval()) beep(true);
+      changed = true;
+    });
+    if (changed) renderScanner();
+    return;
+  }
+  if (this.liveGate.observe(jan, moved, now)) return this.recordTally(raw);
+  if (!jan) this.onMiss();
+  else {
+    this.readySince = now;
+    if (this.noRead) { this.noRead = false; renderScanner(); }
+  }
+};
+function stopTrial() {
+  if (scan.trial?.started != null && scan.trial.ended == null) scan.trial.ended = performance.now();
+  scan.userPaused = true;
+  interruptFrames();
+  renderScanner();
+}
+document.addEventListener("visibilitychange", () => {
+  if (!scan.active || !["tally","trial"].includes(scan.mode)) return;
+  if (document.hidden) {
+    if (scan.mode === "trial") stopTrial();
+    else { scan.userPaused = true; interruptFrames(); renderScanner(); }
+  }
+});
+// ズーム・ライト・再合焦の映像変化を箱の入れ替えとして扱わない。
+for (const id of ["scanTorch","scanZoom","scanBox"]) {
+  $(id).addEventListener("click", () => interruptFrames(800), true);
+}
 
 scan.open = async function (place) {
   if (this.active || switchingScanner || !requireClaim(place)) return;
@@ -523,7 +584,13 @@ async function openScanner(place, tier, mode) {
   scan.lastQuantityJan = "";
   scan.userPaused = false;
   scan.inspecting = false;
-  scan.waitingForClear = false;
+  const lastCode = EMP.draft?.ops.at(-1)?.code;
+  const lastRow = mode === "tally" && EMP.draft?.rows.find(r => r.code === lastCode);
+  scan.visibleJan = "";
+  scan.liveGate = new C.TallyGate(tallyInterval(), lastRow ? C.janKey(lastRow.janRaw) : "");
+  scan.trial = null;
+  scan.added = false;
+  interruptFrames();
   scan.clearSince = null;
   scan.notice = "";
   scan.savedCount = 0;
@@ -544,20 +611,26 @@ function scannerStatus() {
   if (scan.camera === "error") return ["error", "カメラを使えません", location ? "閉じて棚画面の段ボタンで選べます。" : "下の「JANを手入力」、または棚画面の商品一覧から続けられます。"];
   if (location) return ["ready", "棚札QRを探しています", "棚札のQRを枠に合わせてください。"];
   if (EMP.busy) return ["pause", "処理中", "読取内容を端末に記録しています。"];
+  if (scan.mode === "trial") {
+    const t = scan.trial;
+    if (scan.multiple) return ["pause", "間隔テスト · バーコードを1本だけ枠に", "棚の数量には入りません。"];
+    if (t.started == null) return ["pause", "間隔テスト · 棚の数量には入りません", "同じ20個で3通りの間隔を同時に比べます。"];
+    if (scan.userPaused) return ["pause", "試験終了 · " + ((t.ended - t.started)/1000).toFixed(1) + "秒", "実物の個数と比べてください。結果CSVに各読取の時刻が入ります。"];
+    return ["ready", "試験中 · 棚の数量には入りません", t.lastName || "最初の商品をかざしてください。"];
+  }
   if (scan.userPaused) return ["pause", "カメラの読取を停止中", "かざしても読み取りません。「読取を再開」を押すと続けられます。"];
   if (scan.multiple) return ["pause", "複数のバーコードが見えています", "数える商品のバーコード1本だけを枠に入れてください。"];
-  if (scan.notice) return ["error", scan.notice, "商品を枠から外して再度かざすか、「JANを手入力」を使ってください。"];
+  if (scan.notice) return ["error", scan.notice, "次の商品をかざすか、同じ商品を再入力するには「JANを手入力」を押してください。"];
   if (scan.savedCount && performance.now() < scan.savedUntil) return ["ready", scan.savedCount + "個を端末に保存しました",
-    scan.waitingForClear ? "商品を枠から外すと次の読み取りに進みます。" : "続けるときは次の商品をかざしてください。"];
-  if (scan.mode === "tally" && scan.waitingForClear)
-    return ["pause", scan.added ? "1個追加しました" : "バーコードを枠から外してください",
-      "枠が空くと、次の商品を自動で読み取れる状態になります。"];
+    "続けるときは次の商品をかざしてください。"];
+  if (scan.mode === "tally" && scan.added && !scan.noRead)
+    return ["ready", "1個追加しました", "次の箱に移ってください。同じJANは箱を入れ替え、枠内で少し止めます。"];
   if (scan.paused) return ["pause", "読み取った商品を確認中", "数量を入力するか、入力画面を閉じてください。"];
   if (scan.mode === "key" && scan.lastQuantityJan)
     return ["ready", "次の商品をかざしてください", "同じJANを続けて読むときは、一度バーコードを枠から外してください。"];
   return ["ready", "バーコードを探しています",
     scan.noRead ? "1倍で、バーの左右の白い余白まで枠に入れてください。読めないときは「JANを手入力」を押せます。"
-      : scan.mode === "tally" ? "1個ずつかざし、読めた商品を枠から外します。" : "商品を1回かざすと数量入力が開きます。"];
+      : scan.mode === "tally" ? "次の箱を枠内で少し止めてください。" : "商品を1回かざすと数量入力が開きます。"];
 }
 
 function renderScanner() {
@@ -567,18 +640,29 @@ function renderScanner() {
   const [state, title, hint] = scannerStatus();
   $("scanner").classList.toggle("tally", tally);
   $("scanModes").classList.toggle("hidden", location);
-  $("scanManual").classList.toggle("hidden", location);
-  $("scanPlace").classList.toggle("hidden", location);
+  const trial = scan.mode === "trial";
+  $("scanManual").classList.toggle("hidden", location || trial);
+  $("scanPlace").classList.toggle("hidden", location || trial);
   $("scanClose").disabled = EMP.busy;
   $("scanLabel").textContent = C.placeLabel(C.location(scan.place, scan.tier)) + (location ? " · 棚札QR" : " · 商品読取");
   $("scanState").textContent = title;
   $("scanStatus").dataset.state = state;
   $("scanInstruction").textContent = hint;
-  for (const [id, selected] of [["scanKeyMode", !tally], ["scanTallyMode", tally]]) {
+  for (const [id, selected] of [["scanKeyMode", scan.mode === "key"], ["scanTallyMode", tally], ["scanTrialMode", trial]]) {
     $(id).setAttribute("aria-pressed", String(selected));
     $(id).disabled = switchingScanner && scan.camera === "starting" || EMP.busy;
   }
   $("tallyControls").classList.toggle("hidden", !tally);
+  $("trialControls").classList.toggle("hidden", !trial);
+  if (trial) {
+    const t = scan.trial;
+    $("trialCounts").textContent = t.counts.map((n,i) => (trialIntervals[i]/1000).toFixed(1) + "秒 " + n + "個").join(" ／ ");
+    $("trialRun").textContent = !scan.userPaused ? "試験を終了" : t.started == null ? "試験を開始" : "もう一度試す";
+    $("trialRun").disabled = scan.camera !== "ready";
+    $("trialExport").disabled = t.ended == null;
+    $("tallyInterval").value = String(tallyInterval());
+    $("tallyInterval").disabled = !scan.userPaused;
+  }
   if (!tally) return;
   const d = EMP.draft;
   const last = S.index.byCode.get(d.ops.at(-1)?.code);
@@ -593,7 +677,7 @@ function renderScanner() {
 }
 
 async function commitBeforeLeaving() {
-  if (scan.mode !== "tally" || !EMP.draft?.ops.length) return true;
+  if (!EMP.draft?.ops.length) return true;
   scan.inspecting = true;
   try {
     if (!(await confirmYes("未保存の " + EMP.draft.ops.length + " 個があります",
@@ -606,15 +690,23 @@ async function commitBeforeLeaving() {
 
 async function selectScanMode(mode) {
   if (EMP.busy || scan.inspecting || scan.mode === mode || scan.camera === "starting") return;
-  if (!(await commitBeforeLeaving())) return;
+  const fromTrial = scan.mode === "trial";
+  if (mode === "key" && !(await commitBeforeLeaving())) return;
+  const previousJan = scan.visibleJan || scan.lastQuantityJan;
   scan.mode = mode;
   scan.lastQuantityJan = "";
   scan.paused = false;
   scan.notice = "";
   scan.savedCount = 0;
   scan.userPaused = false;
-  // 切り替え直後は枠の中の現物を一度外してから読み取る。
-  scan.waitingForClear = mode === "tally";
+  if (mode === "trial") { scan.trial = newTrial(); scan.userPaused = true; }
+  if (mode === "tally") {
+    scan.liveGate = new C.TallyGate(tallyInterval(), fromTrial ? scan.liveGate.lastJan : previousJan);
+    scan.userPaused = fromTrial;
+  }
+  if (mode === "key") scan.lastQuantityJan = previousJan;
+  scan.multiple = false;
+  interruptFrames();
   scan.added = false;
   scan.clearSince = null;
   scan.readySince = performance.now();
@@ -623,7 +715,29 @@ async function selectScanMode(mode) {
 }
 $("scanKeyMode").onclick = () => selectScanMode("key");
 $("scanTallyMode").onclick = () => selectScanMode("tally");
+$("scanTrialMode").onclick = () => selectScanMode("trial");
+$("trialRun").onclick = () => {
+  if (!scan.userPaused) return stopTrial();
+  scan.trial = newTrial();
+  scan.trial.started = performance.now();
+  scan.userPaused = false;
+  interruptFrames();
+  renderScanner();
+};
+$("tallyInterval").onchange = e => {
+  S.pref.tallyInterval = Number(e.target.value);
+  savePref();
+  renderScanner();
+};
+$("trialExport").onclick = () => {
+  const t = scan.trial;
+  if (!t || t.ended == null) return;
+  const rows = [["経過ミリ秒","同一JAN間隔ミリ秒","加算後の個数","商品コード"], ...t.events];
+  trialIntervals.forEach((ms,i) => rows.push([Math.round(t.ended - t.started),ms,t.counts[i],"試験終了"]));
+  download("連続読取_間隔テスト.csv", C.toCsv(rows));
+};
 $("tallyNext").onclick = () => {
+  interruptFrames();
   scan.userPaused = !scan.userPaused;
   if (!scan.userPaused) {
     scan.readySince = performance.now();
@@ -639,7 +753,7 @@ $("scanPlace").onclick = async () => {
 };
 $("scanClose").onclick = () => {
   if (EMP.busy || scan.inspecting) return;
-  const n = scan.mode === "tally" ? EMP.draft?.ops.length : 0;
+  const n = scan.mode === "location" ? 0 : EMP.draft?.ops.length;
   scan.close();
   if (n) toast(n + "個の未保存分を端末に残しました。同じ場所で読取を開くと再開できます。");
 };
@@ -654,7 +768,7 @@ $("tallyUndo").onclick = async () => {
     const row = copy.rows.find(x => x.code === last.code);
     if (--row.qty === 0) copy.rows = copy.rows.filter(x => x.code !== last.code);
     await persistDraft(copy);
-    scan.waitingForClear = true;
+    interruptFrames();
     scan.added = false;
     scan.clearSince = null;
     scan.notice = "直前の1個を取り消しました";
@@ -671,6 +785,7 @@ $("tallyList").onclick = async () => {
   await ask("未保存の商品", EMP.draft.rows.map(x => (S.index.byCode.get(x.code)?.name || x.code) + " × " + x.qty).join("\n"),
     [{ key: "back", label: "読取画面へ戻る" }]);
   scan.inspecting = false;
+  interruptFrames();
 };
 $("tallySave").onclick = () => saveTally();
 $("scanManual").onclick = () => {
@@ -691,13 +806,8 @@ scan.onMiss = function () {
     this.clearSince ??= now;
     if (now - this.clearSince < barcodeClearMs) return;
     this.lastQuantityJan = "";
+    this.visibleJan = "";
     this.last.t = 0;
-    this.readySince = now;
-    renderScanner();
-  } else if (this.mode === "tally" && this.waitingForClear) {
-    this.clearSince ??= now;
-    if (now - this.clearSince < barcodeClearMs) return;
-    this.waitingForClear = false;
     this.readySince = now;
     renderScanner();
   } else if (!this.noRead && !this.paused && now - this.readySince >= 4500) {
@@ -734,6 +844,7 @@ scan.onDecode = async function (text, manual = false) {
     toast(C.placeLabel(C.location(place, tier)) + " の棚札を確認しました");
     return;
   }
+  if (this.mode === "trial") return;
   if (this.mode !== "tally") {
     if (!this.active || this.paused || !C.eanCheckOk(text)) return;
     this.clearSince = null;
@@ -742,17 +853,26 @@ scan.onDecode = async function (text, manual = false) {
     originalDecode(text);
     if (this.paused) {
       this.lastQuantityJan = jan;
+      this.visibleJan = jan;
       this.noRead = false;
       renderScanner();
     }
     return;
   }
-  if (!this.active || this.inspecting || EMP.busy) return;
+  if (manual) return this.recordTally(text, true);
+  return this.tallyFrame([text], false, performance.now());
+};
+scan.recordTally = async function (text, manual = false) {
+  if (!this.active || this.mode !== "tally" || this.inspecting || EMP.busy) return;
   const raw = C.digits(text);
   if (!C.eanCheckOk(raw)) return;
   this.clearSince = null;
-  if (!manual && (this.userPaused || this.paused || this.waitingForClear)) return;
-  this.waitingForClear = true;
+  if (!manual && (this.userPaused || this.paused || document.hidden)) return;
+  if (manual) {
+    this.visibleJan = this.liveGate.lastJan = C.janKey(raw);
+    this.liveGate.acceptedAt = performance.now();
+    interruptFrames();
+  }
   this.added = false;
   this.noRead = false;
   this.notice = "";
@@ -778,6 +898,7 @@ scan.onDecode = async function (text, manual = false) {
     if (!row) {
       const ids = C.groupIds(S.view, item.code, d.place, d.tier);
       const prior = groupRows(item.code).filter(g => g.place === d.place && g.tier === d.tier);
+      if (prior.length) interruptFrames();
       if (
         prior.length &&
         !(await confirmYes(
@@ -822,6 +943,7 @@ scan.onDecode = async function (text, manual = false) {
     d.ops.push({ code: item.code });
     await persistDraft(d);
     this.added = true;
+    this.liveGate.acceptedAt = performance.now();
     beep(true);
   } catch (e) {
     beep(false);
@@ -899,7 +1021,9 @@ async function saveTally() {
     scan.noRead = false;
     setTimeout(() => { if (scan.active) renderScanner(); }, 1650);
     scan.notice = "";
+    scan.added = false;
     scan.paused = false;
+    interruptFrames();
     flush();
     toast("今回分を端末に保存しました。送信状態を確認してください。");
     return true;
@@ -908,6 +1032,7 @@ async function saveTally() {
     return false;
   } finally {
     EMP.busy = false;
+    scan.paused = false;
     renderScanner();
   }
 }
