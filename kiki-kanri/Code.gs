@@ -2,7 +2,7 @@
 // ビューフィールド 貸出管理アプリ — バックエンド
 // ============================================================
 
-const VERSION  = 'v1.16.0';
+const VERSION  = 'v1.16.1';
 const SHEET_ID      = PropertiesService.getScriptProperties().getProperty('SHEET_ID');
 const AUTH_SHEET_ID = PropertiesService.getScriptProperties().getProperty('AUTH_SHEET_ID');
 // SHEET_ID / AUTH_SHEET_ID / LINEWORKS_WEBHOOK はスクリプトプロパティで管理
@@ -102,7 +102,7 @@ function doPost(e) {
       // v1.14.0: 新しい商品の追加（registerDevice）は営業にも許可する。既存行は変更せず、
       // 印刷済みで未使用のラベルにだけ紐付ける。既存商品の編集・廃棄・ラベル発行は管理者のまま。
       const adminActions = [
-        'saveDevice', 'saveSalesRep', 'deleteSalesRep',
+        'saveDevice', 'saveDeviceStatus', 'saveSalesRep', 'deleteSalesRep',
         'saveMaker', 'deleteMaker', 'issueLabel', 'getLabelIssuance',
         'updatePrintStatus', 'assignLabel'
       ];
@@ -121,6 +121,7 @@ function doPost(e) {
 
     let result;
     if      (action === 'saveDevice')          result = saveDevice(data);
+    else if (action === 'saveDeviceStatus')    result = saveDeviceStatus(data, auth);
     else if (action === 'getAllData')          result = getAllData(canAdmin);
     else if (action === 'saveLoan')            result = saveLoan(data);
     else if (action === 'registerDevice')      result = registerDevice(data);
@@ -128,7 +129,7 @@ function doPost(e) {
     else if (action === 'saveSalesRep')        result = saveSalesRep(data);
     else if (action === 'deleteSalesRep')      result = deleteSalesRep(data.id);
     else if (action === 'uploadImage')         result = uploadImage(data);
-    else if (action === 'saveMaker')           result = canAdmin ? saveMaker(data) : addMakerIfMissing_(data);
+    else if (action === 'saveMaker')           result = saveMaker(data);
     else if (action === 'deleteMaker')         result = deleteMaker(data.id);
     else if (action === 'issueLabel')          result = issueLabel(data);
     else if (action === 'getLabelIssuance')    result = getLabelIssuance(data);
@@ -153,7 +154,9 @@ function doGet(e) {
 // ─── 全データ取得（起動時に呼ばれる） ────────────────────────
 function getAllData(canAdmin) {
   // 照会で確定済みの履歴を返したときは、機器もその書き込み以降の状態を読む。
-  const loans    = getSheet('LoanLog');
+  const history  = getSheet('LoanLog');
+  const loans    = history.filter(row => !isDeviceStatusRecord_(row.type));
+  const deviceStatusHistory = canAdmin ? history.filter(row => isDeviceStatusRecord_(row.type)) : [];
   const devices  = getSheet('DeviceMaster');
   const reps     = getSheet('SalesRep');
   const makers   = getSheet('MakerMaster');
@@ -164,7 +167,13 @@ function getAllData(canAdmin) {
   }, null) : null;
   const lastLabelIssue = lastIssued ? labelIssueSummary_(labels.filter(l => l.issueRequestId === lastIssued.issueRequestId)) : null;
   labels.forEach(label => { delete label.issueRequestId; });
-  return { devices, loans, salesReps: reps, makers, labels, lastLabelIssue };
+  reps.forEach(rep => { delete rep.createRequestId; });
+  const lastChangeIds = new Map();
+  history.forEach(row => {
+    if (isDeviceStateChange_(String(row.type).trim())) lastChangeIds.set(String(row.deviceId), String(row.id ?? ''));
+  });
+  devices.forEach(device => { device.statusRevision = lastChangeIds.get(String(device.id)) || ''; });
+  return { devices, loans, salesReps: reps, makers, labels, lastLabelIssue, deviceStatusHistory, protectedDeviceWrites: true };
 }
 
 // ─── 汎用シート取得（ヘッダー付き配列をオブジェクト配列に変換） ─
@@ -277,6 +286,8 @@ function saveLoanTransaction(data, auth) {
     const loanRows = loanSheet.getDataRange().getValues();
     const loanHeaders = loanRows[0].map(function(v) { return String(v).trim(); });
     if (!loanHeaders.includes('id') || !loanHeaders.includes('deviceId') || !loanHeaders.includes('type')) return {success: false, error: 'SCHEMA_MISMATCH'};
+    const lastChange = lastDeviceRecord_(loanRows, loanHeaders, device.id, isDeviceStateChange_);
+    device.statusRevision = String(lastChange?.[loanHeaders.indexOf('id')] ?? '');
     const type = data.loan.type;
     const previousDueDate = String(data.loan.oldDueDate || '').trim().replace(/\//g, '-');
     const requested = Object.assign({}, data.loan);
@@ -292,11 +303,13 @@ function saveLoanTransaction(data, auth) {
       if (oldRow) {
         const fields = ['deviceId','type','loanTo','date','returnDueDate','notes'];
         if (type !== '延長') fields.push('salesRep');
+        if (type === '貸出' && loanHeaders.includes('imageUrl')) fields.push('imageUrl');
         const same = fields.every(function(field) {
           const col = loanHeaders.indexOf(field);
           if (col < 0) return requested[field] == null || requested[field] === '';
           const value = oldRow[col] instanceof Date ? Utilities.formatDate(oldRow[col], 'Asia/Tokyo', 'yyyy-MM-dd') : oldRow[col];
-          return String(value == null ? '' : value) === String(requested[field] == null ? '' : requested[field]);
+          const requestedValue = field === 'imageUrl' ? requested.imageUrl || data.device.imageUrl : requested[field];
+          return String(value == null ? '' : value) === String(requestedValue == null ? '' : requestedValue);
         });
         if (!same) return {success: false, error: 'REQUEST_CONFLICT'};
         const oldLoan = {}; loanHeaders.forEach(function(h, i) { oldLoan[h] = oldRow[i]; });
@@ -307,19 +320,29 @@ function saveLoanTransaction(data, auth) {
       deviceId: device.id, labelId: device.labelId, deviceName: device.name, registeredBy: auth.name || auth.user_id});
     if (!['貸出','返却','延長'].includes(type) || !lendingDate_(loan.date)) return {success: false, error: 'INVALID_REQUEST'};
     const changes = {updatedAt: Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd')};
+    const requests = [];
     if (type === '貸出') {
       if (String(device.status || '').trim() !== '社内') return {success: false, error: 'STATE_CONFLICT'};
       if (!String(loan.loanTo || '').trim() || !String(loan.salesRep || '').trim() ||
           (loan.returnDueDate && !lendingDate_(loan.returnDueDate))) return {success: false, error: 'INVALID_REQUEST'};
       changes.status = '貸出中'; changes.loanTo = String(loan.loanTo).trim(); changes.salesRep = String(loan.salesRep).trim();
-      changes.loanDate = loan.date; changes.returnDueDate = loan.returnDueDate || ''; changes.notes = String(loan.notes || '');
+      changes.loanDate = loan.date; changes.returnDueDate = loan.returnDueDate || '';
       loan.loanTo = changes.loanTo; loan.salesRep = changes.salesRep;
-      if (data.device.imageUrl) {
-        if (!/^https:\/\//i.test(String(data.device.imageUrl))) return {success: false, error: 'INVALID_REQUEST'};
-        changes.imageUrl = String(data.device.imageUrl);
+      loan.imageUrl = String(requested.imageUrl || data.device.imageUrl || '');
+      if (loan.imageUrl) {
+        if (!/^https:\/\//i.test(loan.imageUrl)) return {success: false, error: 'INVALID_REQUEST'};
+        // 写真の列がない旧シートも、履歴の追加と同じ更新で列を用意する。
+        addRecordColumns_(loanSheet, loanHeaders, ['imageUrl'], requests);
       }
     } else if (type === '返却') {
+      // 確定済みの旧リクエストは上の履歴照合で返す。新規の返却は対象貸出を指定する。
+      if (typeof requested.expectedLoanId !== 'string' || typeof requested.expectedLoanDate !== 'string') {
+        return {success: false, error: 'RETURN_SCREEN_OUTDATED'};
+      }
       if (String(device.status || '').trim() !== '貸出中' || String(loan.loanTo || '') !== String(device.loanTo || '')) return {success: false, error: 'STATE_CONFLICT'};
+      if (!matchesCurrentLoan_(loanRows, loanHeaders, device, requested)) return {success: false, error: 'STATE_CONFLICT'};
+      const loanDate = String(device.loanDate || '').trim().replace(/\//g, '-');
+      if (lendingDate_(loanDate) && loan.date < loanDate) return {success: false, error: 'RETURN_BEFORE_LOAN'};
       changes.status = '社内'; changes.returnDate = loan.date;
       changes.loanTo = ''; changes.returnDueDate = ''; changes.salesRep = '';
     } else {
@@ -329,41 +352,64 @@ function saveLoanTransaction(data, auth) {
           String(loan.loanTo || '') !== String(device.loanTo || '') || previousDueDate !== currentDueDate) {
         return {success: false, error: 'STATE_CONFLICT'};
       }
-      if (requested.expectedLoanId !== undefined) {
-        const deviceCol = loanHeaders.indexOf('deviceId');
-        const typeCol = loanHeaders.indexOf('type');
-        const idCol = loanHeaders.indexOf('id');
-        const lastMovement = loanRows.slice(1).reverse().find(row =>
-          String(row[deviceCol]) === String(device.id) && ['貸出', '返却'].includes(String(row[typeCol]).trim()));
-        if (String(lastMovement?.[idCol] ?? '') !== String(requested.expectedLoanId) ||
-            String(requested.expectedLoanDate || '') !== String(device.loanDate || '')) {
-          return {success: false, error: 'STATE_CONFLICT'};
-        }
+      if (requested.expectedLoanId !== undefined && !matchesCurrentLoan_(loanRows, loanHeaders, device, requested)) {
+        return {success: false, error: 'STATE_CONFLICT'};
       }
       if (loan.returnDueDate === currentDueDate) return {success: false, error: 'DATE_UNCHANGED'};
       changes.returnDueDate = loan.returnDueDate;
       loan.loanTo = device.loanTo;
       loan.salesRep = device.salesRep;
       delete loan.oldDueDate;
-      delete loan.expectedLoanId;
-      delete loan.expectedLoanDate;
     }
+    delete loan.expectedLoanId;
+    delete loan.expectedLoanDate;
     // 機器名・メーカー・分類・ラベル等のマスター項目は、クライアントから受け取っても変更しない。
-    const requests = Object.keys(changes).map(function(field) {
+    requests.push(...Object.keys(changes).map(function(field) {
       const col = devHeaders.indexOf(field);
       if (col < 0) throw new Error('SCHEMA_MISMATCH');
       return {updateCells: {range: {sheetId: devSheet.getSheetId(), startRowIndex: index,
         endRowIndex: index + 1, startColumnIndex: col, endColumnIndex: col + 1},
         rows: [{values: [lendingCell_(changes[field])]}], fields: 'userEnteredValue'}};
-    });
+    }));
     requests.push({appendCells: {sheetId: loanSheet.getSheetId(),
       rows: [{values: loanHeaders.map(function(h) { return lendingCell_(loan[h]); })}], fields: 'userEnteredValue'}});
     // マスターの貸出項目と履歴を、一つのSheets API batchUpdateで原子的に確定する。
     // API・権限が未設定なら更新は行われない。配備前に隔離シートで接続条件を確認する。
     if (!applyLendingBatch_(requests)) return {success: false, error: 'WRITE_FAILED'};
     const savedDevice = Object.assign({}, device, changes);
+    if (type !== '延長') savedDevice.statusRevision = loan.id;
     return {success: true, device: savedDevice, loan: loan, notifyText: lendingNotice_(loan, previousDueDate)};
   } finally { lock.releaseLock(); }
+}
+
+function lastDeviceRecord_(rows, headers, deviceId, includesType) {
+  const deviceCol = headers.indexOf('deviceId');
+  const typeCol = headers.indexOf('type');
+  for (let i = rows.length - 1; i >= 1; i--) {
+    if (String(rows[i][deviceCol]) === String(deviceId) && includesType(String(rows[i][typeCol]).trim())) return rows[i];
+  }
+  return null;
+}
+
+function matchesCurrentLoan_(rows, headers, device, request) {
+  const last = lastDeviceRecord_(rows, headers, device.id, type => type === '貸出' || type === '返却');
+  return String(last?.[headers.indexOf('id')] ?? '') === String(request.expectedLoanId) &&
+    String(request.expectedLoanDate) === String(device.loanDate || '');
+}
+
+// 既存の列を保ち、追加の列名とデータを同じ Sheets API リクエストで確定する。
+function addRecordColumns_(sheet, headers, fields, requests) {
+  const missing = fields.filter(field => !headers.includes(field));
+  if (!missing.length) return;
+  const columnIndex = headers.length;
+  const sheetId = sheet.getSheetId();
+  const maxColumns = sheet.getMaxColumns();
+  if (maxColumns < columnIndex + missing.length) {
+    requests.push({appendDimension: {sheetId, dimension: 'COLUMNS', length: columnIndex + missing.length - maxColumns}});
+  }
+  requests.push({updateCells: {start: {sheetId, rowIndex: 0, columnIndex},
+    rows: [{values: missing.map(lendingCell_)}], fields: 'userEnteredValue'}});
+  headers.push(...missing);
 }
 
 function applyLendingBatch_(requests) {
@@ -381,27 +427,90 @@ function applyLendingBatch_(requests) {
 // v1.14.0: 既存行は「シートの最新値」を土台に、操作ごとに許可した項目だけを書き換える。
 // 画面に古いデータが残っていても、貸出中の状態・貸出先・営業担当・日付を巻き戻さない。
 //   _op = 'edit'        … 商品名・区分・メーカー・備考・メーカー返却期限・画像だけ
-//   _op = 'dispose'     … 社内 → 廃棄（廃棄日・備考・操作者）
-//   _op = 'makerReturn' … 社内 → メーカー返却済（返却日・備考・操作者）
-//   _op = 'restore'     … 廃棄／メーカー返却済 → 社内
-//   _op なし（旧画面）   … 貸出関連の項目は保持し、状態は上の遷移だけ許可
+// 状態の変更は履歴を同時に保存する saveDeviceStatus が担当する。
 const DEVICE_EDIT_FIELDS_ = ['name', 'type', 'maker', 'notes', 'makerReturnDueDate', 'imageUrl', 'imageUrl2', 'imageUrl3'];
 const DEVICE_KEEP_FIELDS_ = ['id', 'labelId', 'status', 'loanTo', 'loanDate', 'returnDueDate', 'returnDate', 'salesRep', 'createdAt', 'updatedAt'];
-const DEVICE_OP_FIELDS_ = {
-  dispose: ['disposalDate', 'disposeNotes', 'disposalBy'],
-  makerReturn: ['makerReturnDate', 'makerReturnNotes', 'makerReturnBy'],
-  restore: ['disposalDate', 'disposeNotes', 'makerReturnDate', 'makerReturnNotes']
-};
 const DEVICE_STATUS_MOVES_ = {
-  dispose: { from: ['社内'], to: '廃棄' },
-  makerReturn: { from: ['社内'], to: 'メーカー返却済' },
-  restore: { from: ['廃棄', 'メーカー返却済'], to: '社内' }
+  dispose: {from: '社内', to: '廃棄', type: '廃棄', fields: ['disposalDate', 'disposeNotes', 'disposalBy']},
+  makerReturn: {from: '社内', to: 'メーカー返却済', type: 'メーカー返却', fields: ['makerReturnDate', 'makerReturnNotes', 'makerReturnBy']},
+  restoreDisposal: {from: '廃棄', to: '社内', type: '廃棄取消', fields: ['disposalDate', 'disposeNotes', 'disposalBy']},
+  restoreMaker: {from: 'メーカー返却済', to: '社内', type: 'メーカー返却取消', fields: ['makerReturnDate', 'makerReturnNotes', 'makerReturnBy']}
 };
+
+function isDeviceStatusRecord_(type) {
+  return Object.values(DEVICE_STATUS_MOVES_).some(move => move.type === type);
+}
+
+function isDeviceStateChange_(type) {
+  return type === '貸出' || type === '返却' || isDeviceStatusRecord_(type);
+}
+
+function saveDeviceStatus(input, auth) {
+  const move = input && Object.prototype.hasOwnProperty.call(DEVICE_STATUS_MOVES_, input.op) && DEVICE_STATUS_MOVES_[input.op];
+  if (!move || !input.id || typeof input.expectedRevision !== 'string' || !validRequestId_(input.requestId)) {
+    return {success: false, error: 'INVALID_REQUEST'};
+  }
+  const requestId = input.requestId;
+  const restoring = move.to === '社内';
+  const date = String(input.date || '');
+  const operator = String(restoring ? auth.name || auth.user_id : input.operator || '').trim();
+  const notes = restoring ? '' : String(input.notes || '').trim();
+  if (!operator || !lendingDate_(date)) return {success: false, error: 'INVALID_REQUEST'};
+  const lock = LockService.getScriptLock();
+  try { lock.waitLock(10000); } catch (e) { return {success: false, error: 'BUSY'}; }
+  try {
+    const logSheet = ss.getSheetByName('LoanLog');
+    const logRows = logSheet.getDataRange().getValues();
+    const logHeaders = logRows[0].map(h => String(h).trim());
+    if (!['id', 'deviceId', 'labelId', 'deviceName', 'type', 'date', 'notes', 'registeredBy'].every(h => logHeaders.includes(h))) {
+      return {success: false, error: 'SCHEMA_MISMATCH'};
+    }
+    const idCol = logHeaders.indexOf('id');
+    const previousRow = logRows.find((row, i) => i > 0 && String(row[idCol]) === requestId);
+    const sheet = ss.getSheetByName('DeviceMaster');
+    const rows = sheet.getDataRange().getValues();
+    const headers = rows[0].map(h => String(h).trim());
+    if (!['id', 'status', 'updatedAt'].every(h => headers.includes(h))) {
+      return {success: false, error: 'SCHEMA_MISMATCH'};
+    }
+    const rowIndex = rows.findIndex((row, i) => i > 0 && String(row[headers.indexOf('id')]) === String(input.id));
+    if (rowIndex < 1) return {success: false, error: 'NOT_FOUND'};
+    const device = sheetRecords_([headers, rows[rowIndex]])[0];
+    const latest = lastDeviceRecord_(logRows, logHeaders, device.id, isDeviceStateChange_);
+    device.statusRevision = String(latest?.[idCol] ?? '');
+    if (previousRow) {
+      const record = sheetRecords_([logHeaders, previousRow])[0];
+      if (String(record.deviceId) !== String(input.id) || record.type !== move.type || record.date !== date ||
+          record.notes !== notes || (!restoring && record.registeredBy !== operator)) {
+        return {success: false, error: 'REQUEST_CONFLICT'};
+      }
+      return {success: true, device, record};
+    }
+    if (String(device.status || '').trim() !== move.from || device.statusRevision !== input.expectedRevision ||
+        (input.op === 'makerReturn' && String(device.type || '').trim() !== 'メーカー借入')) {
+      return {success: false, error: 'STATE_CONFLICT'};
+    }
+    const [dateField, notesField, operatorField] = move.fields;
+    const changes = {status: move.to, updatedAt: Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd'),
+      [dateField]: restoring ? '' : date, [notesField]: notes, [operatorField]: restoring ? '' : operator};
+    const record = {id: requestId, deviceId: device.id, labelId: device.labelId, deviceName: device.name,
+      type: move.type, date, notes, registeredBy: operator};
+    const requests = [];
+    addRecordColumns_(sheet, headers, move.fields, requests);
+    requests.push(...Object.keys(changes).map(field => ({updateCells: {
+      start: {sheetId: sheet.getSheetId(), rowIndex, columnIndex: headers.indexOf(field)},
+      rows: [{values: [lendingCell_(changes[field])]}], fields: 'userEnteredValue'}})));
+    requests.push({appendCells: {sheetId: logSheet.getSheetId(),
+      rows: [{values: logHeaders.map(key => lendingCell_(record[key]))}], fields: 'userEnteredValue'}});
+    if (!applyLendingBatch_(requests)) return {success: false, error: 'WRITE_FAILED'};
+    return {success: true, device: Object.assign(device, changes, {statusRevision: requestId}), record};
+  } finally { lock.releaseLock(); }
+}
 
 function saveDevice(input) {
   if (!input || typeof input !== 'object') return { success: false, error: 'INVALID_REQUEST' };
   const op = String(input._op || '');
-  if (op && op !== 'edit' && !DEVICE_STATUS_MOVES_[op]) return { success: false, error: 'INVALID_REQUEST' };
+  if (op && op !== 'edit') return {success: false, error: 'DEVICE_STATUS_SCREEN_OUTDATED'};
   const lock = LockService.getScriptLock();
   try { lock.waitLock(10000); } catch (e) { return { success: false, error: 'BUSY' }; }
   try {
@@ -433,21 +542,10 @@ function saveDevice(input) {
 
   if (op === 'edit') {
     DEVICE_EDIT_FIELDS_.forEach(function(f) { if (has(f)) set(f, input[f]); });
-  } else if (op) {
-    const move = DEVICE_STATUS_MOVES_[op];
-    if (move.from.indexOf(currentStatus) < 0) return { success: false, error: 'STATE_CONFLICT' };
-    set('status', move.to);
-    DEVICE_OP_FIELDS_[op].forEach(function(f) { if (has(f)) set(f, input[f]); });
   } else {
-    // 旧画面（_opなし）: 貸出に関わる項目は保持し、状態は許可した遷移だけ受け付ける。
+    // 状態と貸出情報は専用の保存処理で扱う。
     const requested = String(input.status || '').trim();
-    if (requested && requested !== currentStatus) {
-      const ok = Object.keys(DEVICE_STATUS_MOVES_).some(function(k) {
-        return DEVICE_STATUS_MOVES_[k].to === requested && DEVICE_STATUS_MOVES_[k].from.indexOf(currentStatus) >= 0;
-      });
-      if (!ok) return { success: false, error: 'STATE_CONFLICT' };
-      set('status', requested);
-    }
+    if (requested && requested !== currentStatus) return {success: false, error: 'DEVICE_STATUS_SCREEN_OUTDATED'};
     headers.forEach(function(h) {
       if (DEVICE_KEEP_FIELDS_.indexOf(h) >= 0 || !has(h)) return;
       set(h, input[h]);
@@ -476,6 +574,8 @@ function saveDevice(input) {
 // LINE WORKS通知はここでは送信せず、通知文言だけ組み立てて返す。
 // フロントから応答後に notify アクションで後追い送信することで、登録応答を高速化する。
 function saveLoan(loan) {
+  // 旧画面の貸出履歴APIから、状態変更を伴わない管理者操作の履歴は追加できない。
+  if (!loan || isDeviceStatusRecord_(String(loan.type || '').trim())) return {success: false, error: 'INVALID_REQUEST'};
   const sheet = ss.getSheetByName('LoanLog');
   const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
 
@@ -515,29 +615,87 @@ function saveLoan(loan) {
 
 // ─── 営業担当マスタ保存 ──────────────────────────────────────
 function saveSalesRep(rep) {
-  const sheet = ss.getSheetByName('SalesRep');
-  const data = sheet.getDataRange().getValues();
-  const headers = data[0];
-
-  if (!rep.id) rep.id = Date.now();
-  const existingRow = data.findIndex((row, i) => i > 0 && row[0] == rep.id);
-  if (existingRow > 0) {
-    const rowData = headers.map(h => rep[h] !== undefined ? rep[h] : '');
-    sheet.getRange(existingRow + 1, 1, 1, headers.length).setValues([rowData]);
-  } else {
-    const rowData = headers.map(h => rep[h] !== undefined ? rep[h] : '');
-    sheet.appendRow(rowData);
-  }
-  return { success: true, rep };
+  return saveMasterRecord_('SalesRep', rep);
 }
 
-// ─── 営業担当削除 ────────────────────────────────────────────
+// 同じ担当者名はあり得るため、氏名ではなく追加時のリクエストIDで再送を照合する。
+function saveMasterRecord_(sheetName, input) {
+  if (!input || typeof input !== 'object') return {success: false, error: 'INVALID_REQUEST'};
+  const isMaker = sheetName === 'MakerMaster';
+  const resultKey = isMaker ? 'maker' : 'rep';
+  const lock = LockService.getScriptLock();
+  try { lock.waitLock(10000); } catch (e) { return {success: false, error: 'BUSY'}; }
+  try {
+    const sheet = ss.getSheetByName(sheetName);
+    const rows = sheet.getDataRange().getValues();
+    const headers = rows[0].map(h => String(h).trim());
+    const flags = isMaker ? ['active'] : ['active', 'isSales'];
+    if (!['id', 'name', ...flags].every(h => headers.includes(h))) return {success: false, error: 'SCHEMA_MISMATCH'};
+    const ids = headers.indexOf('id');
+    const names = headers.indexOf('name');
+    const requestCol = headers.indexOf('createRequestId');
+    const name = String(input.name || '').trim();
+    const requestId = String(input.requestId || '');
+    const requests = [];
+    if (input.id) {
+      const index = rows.findIndex((row, i) => i > 0 && String(row[ids]) === String(input.id));
+      if (index < 1) return {success: false, error: 'NOT_FOUND'};
+      const result = sheetRecords_([headers, rows[index]])[0];
+      flags.forEach(flag => {
+        if (typeof input[flag] !== 'boolean' || input[flag] === result[flag]) return;
+        result[flag] = input[flag];
+        requests.push({updateCells: {start: {sheetId: sheet.getSheetId(), rowIndex: index, columnIndex: headers.indexOf(flag)},
+          rows: [{values: [lendingCell_(input[flag])]}], fields: 'userEnteredValue'}});
+      });
+      if (requests.length && !applyLendingBatch_(requests)) return {success: false, error: 'WRITE_FAILED'};
+      delete result.createRequestId;
+      return {success: true, [resultKey]: result};
+    }
+    if (!name || name.length > 100 || (requestId && !validRequestId_(requestId))) return {success: false, error: 'INVALID_REQUEST'};
+    const existing = rows.find((row, i) => i > 0 && (isMaker ?
+      String(row[names]).trim() === name : requestId && requestCol >= 0 && String(row[requestCol]) === requestId));
+    if (existing) {
+      const record = sheetRecords_([headers, existing])[0];
+      if (String(record.name).trim() !== name) return {success: false, error: 'REQUEST_CONFLICT'};
+      delete record.createRequestId;
+      return {success: true, [resultKey]: record, existing: true};
+    }
+    const used = new Set(rows.slice(1).map(row => String(row[ids])));
+    let id = Date.now();
+    while (used.has(String(id))) id++;
+    const record = {id, name, active: true};
+    if (!isMaker) {
+      record.isSales = false;
+      if (requestId) addRecordColumns_(sheet, headers, ['createRequestId'], requests);
+    }
+    requests.push({appendCells: {sheetId: sheet.getSheetId(),
+      rows: [{values: headers.map(h => lendingCell_(h === 'createRequestId' ? requestId : record[h]))}],
+      fields: 'userEnteredValue'}});
+    if (!applyLendingBatch_(requests)) return {success: false, error: 'WRITE_FAILED'};
+    return {success: true, [resultKey]: record, existing: false};
+  } finally { lock.releaseLock(); }
+}
+
 function deleteSalesRep(id) {
-  const sheet = ss.getSheetByName('SalesRep');
-  const data = sheet.getDataRange().getValues();
-  const rowIndex = data.findIndex((row, i) => i > 0 && row[0] == id);
-  if (rowIndex > 0) sheet.deleteRow(rowIndex + 1);
-  return { success: true };
+  return deleteMasterRecord_('SalesRep', id);
+}
+
+function deleteMasterRecord_(sheetName, id) {
+  if (!id) return {success: false, error: 'INVALID_REQUEST'};
+  const lock = LockService.getScriptLock();
+  try { lock.waitLock(10000); } catch (e) { return {success: false, error: 'BUSY'}; }
+  try {
+    const sheet = ss.getSheetByName(sheetName);
+    const rows = sheet.getDataRange().getValues();
+    const column = rows[0].findIndex(header => String(header).trim() === 'id');
+    if (column < 0) return {success: false, error: 'SCHEMA_MISMATCH'};
+    const index = rows.findIndex((row, i) => i > 0 && String(row[column]) === String(id));
+    if (index > 0) {
+      sheet.deleteRow(index + 1);
+      SpreadsheetApp.flush();
+    }
+    return {success: true};
+  } finally { lock.releaseLock(); }
 }
 
 // ─── 画像アップロード（Google Drive） ───────────────────────
@@ -612,53 +770,11 @@ function getOrCreateFolder(name) {
 
 // ─── メーカーマスタ保存 ──────────────────────────────────────
 function saveMaker(maker) {
-  const sheet = ss.getSheetByName('MakerMaster');
-  const data = sheet.getDataRange().getValues();
-  const headers = data[0];
-
-  if (!maker.id) maker.id = Date.now();
-  const existingRow = data.findIndex((row, i) => i > 0 && row[0] == maker.id);
-  if (existingRow > 0) {
-    const rowData = headers.map(h => maker[h] !== undefined ? maker[h] : '');
-    sheet.getRange(existingRow + 1, 1, 1, headers.length).setValues([rowData]);
-  } else {
-    const rowData = headers.map(h => maker[h] !== undefined ? maker[h] : '');
-    sheet.appendRow(rowData);
-  }
-  return { success: true, maker };
+  return saveMasterRecord_('MakerMaster', maker);
 }
 
-// 営業が新規商品登録の途中で使うメーカー追加。新規追加だけを受け付け、同名があれば既存を返す。
-function addMakerIfMissing_(data) {
-  const name = String(data && data.name || '').trim();
-  if (!name || name.length > 100) return { success: false, error: 'INVALID_REQUEST' };
-  const lock = LockService.getScriptLock();
-  try { lock.waitLock(10000); } catch (e) { return { success: false, error: 'BUSY' }; }
-  try {
-    const sheet = ss.getSheetByName('MakerMaster');
-    const rows = sheet.getDataRange().getValues();
-    const headers = rows[0].map(h => String(h).trim());
-    const nameCol = headers.indexOf('name');
-    if (nameCol < 0) return { success: false, error: 'SCHEMA_MISMATCH' };
-    const found = rows.findIndex((row, i) => i > 0 && String(row[nameCol]).trim() === name);
-    if (found > 0) {
-      const existing = {};
-      headers.forEach((h, i) => { existing[h] = rows[found][i]; });
-      return { success: true, maker: existing };
-    }
-    const maker = { id: Date.now(), name: name, active: true };
-    sheet.appendRow(headers.map(h => maker[h] !== undefined ? maker[h] : ''));
-    return { success: true, maker: maker };
-  } finally { lock.releaseLock(); }
-}
-
-// ─── メーカー削除 ────────────────────────────────────────────
 function deleteMaker(id) {
-  const sheet = ss.getSheetByName('MakerMaster');
-  const data = sheet.getDataRange().getValues();
-  const rowIndex = data.findIndex((row, i) => i > 0 && row[0] == id);
-  if (rowIndex > 0) sheet.deleteRow(rowIndex + 1);
-  return { success: true };
+  return deleteMasterRecord_('MakerMaster', id);
 }
 
 // ============================================================
@@ -1005,6 +1121,10 @@ function testNotify() {
   sendLineWorksMessage('【テスト】LINE WORKS通知の動作確認です。');
 }
 
+
+function validRequestId_(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9-]{8,100}$/.test(value);
+}
 
 function lendingDate_(value) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ''))) return false;
