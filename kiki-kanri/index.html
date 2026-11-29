@@ -668,7 +668,7 @@
 
 <script>
 // ========== APP VERSION ==========
-const APP_VERSION = 'v1.17.0';
+const APP_VERSION = 'v1.18.0';
 const PORTAL_URL  = 'https://beaufield.github.io/beaufield-dev/';
 
 // ========== DATA STORE ==========
@@ -1044,6 +1044,7 @@ let clearedSlots  = {}; // edit用: { 0:true, 1:true, 2:true } 削除済みス�
 let registrationSaving = false;
 const pendingLoanRequests = new Map();
 const confirmedLoanIds = new Map();
+const labelPrintBatches = new Map();
 
 // 最新の状態と食い違って拒否されたときは、一覧を自動で取り直す。
 const REFRESH_ON_ERROR = new Set(['STATE_CONFLICT', 'NOT_FOUND', 'LABEL_UNAVAILABLE', 'REQUEST_CONFLICT']);
@@ -1059,6 +1060,11 @@ function showRegistrationError(error) {
     STATE_CONFLICT: 'ほかの方の操作などで、機器の状態が変わっていたため登録できませんでした。最新の状態を読み込みます。',
     DATE_UNCHANGED: '現在と異なる返却予定日を入力してください。',
     LABEL_UNAVAILABLE: 'このラベルは使用済みか、まだ使えない状態です。最新のラベル一覧を読み込みます。',
+    LABEL_SCREEN_OUTDATED: 'ポータルから貸出管理の最新版を開き直してください。',
+    LABEL_EXPORT_REQUIRED: '最新版のラベル管理で印刷用CSVを出力してから操作してください。',
+    LABEL_ISSUE_CONFLICT: '保存済みの発行と枚数が一致しません。再発行する前にラベル一覧を確認してください。',
+    LABEL_PRINT_CONFLICT: 'CSVの番号に見つからない、または状態を確認できないラベルがあります。CSVとラベル一覧を照合してください。',
+    LABEL_NUMBER_LIMIT: 'ラベルの連番を発行できません。ラベル一覧の番号を確認してください。',
     BUSY: '別の登録を処理中です。少し待ってもう一度押してください。',
     INVALID_REQUEST: '入力内容を確認してください。日付や必須項目に誤りがないか確認できます。',
     NOT_FOUND: '対象の機器が見つかりません。最新の一覧を読み込みます。',
@@ -2823,7 +2829,9 @@ function renderLabelPool() {
   const unprinted = labels.filter(l => l.status === '未印刷');
   const printed   = labels.filter(l => l.status === '印刷済');
   const assigned  = labels.filter(l => l.status === '割当済');
-  const showPrintBtn = viewData.showPrintBtn || false;
+  const pending = pendingLabelIssue_();
+  const issued = viewData.labelIssueReceipt || db.lastLabelIssue;
+  const csvIds = labelPrintIds_();
 
   return `
   <div class="header">
@@ -2855,71 +2863,209 @@ function renderLabelPool() {
 
     <div class="section-title">ラベル発行</div>
     <div class="card" style="padding:16px;">
+      ${issued ? `<p style="margin-bottom:12px;"><strong>${viewData.labelIssueReceipt ? '確認した発行結果' : '直近の発行結果'}</strong><br>${htmlEscape(issued.issued)}枚（${htmlEscape(issued.startLabelId)}〜${htmlEscape(issued.endLabelId)}）${issued.issuedAt ? ' ・ ' + htmlEscape(fmtDate(issued.issuedAt)) : ''}</p>` : ''}
       <div class="form-section">
-        <div class="form-label">発行枚数</div>
-        <input class="form-input" id="f-issue-count" type="number" min="1" max="200" value="65">
+        <label class="form-label" for="f-issue-count">発行枚数</label>
+        <input class="form-input" id="f-issue-count" type="number" min="1" max="200" value="${htmlEscape(pending?.count ?? viewData.labelIssueCount ?? 65)}"
+          oninput="viewData.labelIssueCount = this.value" ${pending ? 'disabled' : ''}>
       </div>
       <div style="background:#fff3cd;border:1px solid #ffc107;border-radius:8px;padding:10px 14px;margin-bottom:12px;font-size:13px;color:#856404;font-weight:600;">
         ⚠️ 社長以外タップしないでください
       </div>
-      <button class="btn btn-primary" onclick="issueLabels()">発行する</button>
+      <p role="status" style="margin-bottom:8px;">${pending ? viewData.labelIssueRetryId === pending.requestId
+        ? '同じ発行IDはまだ見つかりません。同じ内容で再試行できます。'
+        : '前回の発行結果が未確認です。番号を発行する前に結果を確認できます。' : ''}</p>
+      ${pending ? `<button class="btn btn-primary loan-action" onclick="runLabelIssuance_('check', this)">前回の発行結果を確認</button>
+        ${viewData.labelIssueRetryId === pending.requestId ? `<button class="btn btn-outline loan-action" style="margin-top:8px;" onclick="runLabelIssuance_('retry', this)">同じ内容で再試行</button>` : ''}`
+        : `<button class="btn btn-primary loan-action" onclick="runLabelIssuance_('issue', this)">発行する</button>`}
+      <p id="registration-error" role="alert" style="margin-top:8px;"></p>
     </div>
 
     <div class="section-title">CSV出力 / 印刷管理</div>
     <div class="card" style="padding:16px;">
-      ${unprinted.length > 0
-        ? `<button class="btn btn-outline" onclick="exportLabelCSV()" style="margin-bottom:10px;">📄 印刷用CSVを出力（${htmlEscape(unprinted.length)}枚）</button>`
-        : `<p style="font-size:14px;color:var(--text-sub);margin-bottom:10px;">未印刷のラベルはありません</p>`
-      }
-      ${showPrintBtn
-        ? `<button class="btn" style="background:var(--success);color:white;" onclick="markPrinted()">✓ 印刷済みにする</button>`
-        : ''
-      }
+      <p role="status" style="margin-bottom:8px;">${htmlEscape(viewData.labelPrintMessage || '')}</p>
+      ${csvIds.length ? `
+        <p style="font-size:14px;margin-bottom:8px;">CSVに出力したラベル ${htmlEscape(csvIds.length)}枚</p>
+        <button class="btn btn-primary loan-action" onclick="markPrinted(this)">CSVの${htmlEscape(csvIds.length)}枚を印刷済みにする</button>
+        <button class="btn btn-outline loan-action" style="margin-top:8px;" onclick="exportLabelCSV()">同じCSVを再出力</button>
+        <button class="btn btn-secondary loan-action" style="margin-top:8px;" onclick="clearLabelPrintBatch_()">このCSVの記録を解除</button>`
+        : unprinted.length ? `<button class="btn btn-outline loan-action" onclick="exportLabelCSV()">📄 印刷用CSVを出力（${htmlEscape(unprinted.length)}枚）</button>`
+        : `<p style="font-size:14px;color:var(--text-sub);">未印刷のラベルはありません</p>`}
     </div>
 
   </div>`;
 }
 
-async function issueLabels() {
-  const count = parseInt(document.getElementById('f-issue-count').value, 10);
-  if (!count || count < 1) { showToast('発行枚数を入力してください', 'error'); return; }
-  showLoading();
+function labelIssueStoragePrefix_() {
+  return 'lending_label_issue_' + encodeURIComponent(currentUser.user_id) + ':';
+}
+
+function pendingLabelIssue_() {
+  // 発行ごとに別キーを使い、別タブで開始した発行の記録も上書きしない。
+  let oldest = null;
+  const prefix = labelIssueStoragePrefix_();
   try {
-    await apiPost('issueLabel', { count });
-    db = await apiGet();
-    showToast(`${count}枚のラベルを発行しました ✓`, 'success');
-    viewData.showPrintBtn = false;
-    render();
-  } catch(e) {
-    showToast('エラーが発生しました', 'error');
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key?.startsWith(prefix)) continue;
+      let request;
+      try { request = JSON.parse(localStorage.getItem(key)); } catch (e) { continue; }
+      if (request?.requestId !== key.slice(prefix.length) || !/^[A-Za-z0-9-]{8,100}$/.test(request.requestId) ||
+          !Number.isFinite(request.startedAt) || !Number.isInteger(request.count) || request.count < 1 || request.count > 200) continue;
+      if (!oldest || request.startedAt < oldest.startedAt) oldest = request;
+    }
+  } catch (e) {}
+  return oldest;
+}
+
+function labelPrintKey_() {
+  return 'lending_label_csv_' + encodeURIComponent(currentUser.user_id);
+}
+
+function labelPrintIds_() {
+  const key = labelPrintKey_();
+  if (labelPrintBatches.has(key)) return labelPrintBatches.get(key);
+  try {
+    const ids = JSON.parse(sessionStorage.getItem(key) || '[]');
+    return Array.isArray(ids) && ids.every(id => typeof id === 'string' && /^BF-\d+$/.test(id)) ? ids : [];
+  } catch (e) { return []; }
+}
+
+function rememberLabelPrintIds_(ids) {
+  const key = labelPrintKey_();
+  labelPrintBatches.set(key, ids);
+  try { sessionStorage.setItem(key, JSON.stringify(ids)); } catch (e) {}
+}
+
+function clearLabelPrintBatch_() {
+  if (registrationSaving) return;
+  rememberLabelPrintIds_([]);
+  viewData.labelPrintMessage = '';
+  rerenderKeepScroll_();
+}
+
+function labelSessionReady_() {
+  if (registrationSaving || currentView !== 'labelPool' || !currentUser) return false;
+  if (_getBfSession()?.user_id === currentUser.user_id) return true;
+  showRegistrationError(new Error('SESSION_INVALID'));
+  return false;
+}
+
+function beginLabelAction_(button, text) {
+  beginRegistration({overlay: false});
+  button.textContent = text;
+  document.querySelectorAll('#app button, #app input').forEach(control => { control.disabled = true; });
+}
+
+function mergeLabelResults_(labels) {
+  const byId = new Map(labels.map(label => [label.labelId, label]));
+  db.labels = db.labels.map(label => {
+    const id = String(label.labelId).trim().toUpperCase();
+    if (!byId.has(id)) return label;
+    const updated = {...label, ...byId.get(id)};
+    byId.delete(id);
+    return updated;
+  });
+  db.labels.push(...byId.values());
+}
+
+async function runLabelIssuance_(action, button) {
+  if (!labelSessionReady_()) return;
+  let pending = pendingLabelIssue_();
+  if (action === 'issue') {
+    if (pending) { rerenderKeepScroll_(); return; }
+    const count = document.getElementById('f-issue-count').valueAsNumber;
+    if (!Number.isInteger(count) || count < 1 || count > 200) {
+      showRegistrationError(new Error('発行枚数は1〜200の整数で入力してください。'));
+      return;
+    }
+    pending = {requestId: newRegistrationId_(), count, startedAt: Date.now()};
+    // 画面を閉じても同じ発行を照会できるよう、送信前にIDを保存する。
+    try { localStorage.setItem(labelIssueStoragePrefix_() + pending.requestId, JSON.stringify(pending)); }
+    catch (e) {
+      showRegistrationError(new Error('この端末に発行IDを保存できませんでした。ラベルは発行されていません。'));
+      return;
+    }
+  }
+  if (!pending || (action === 'retry' && viewData.labelIssueRetryId !== pending.requestId)) return;
+
+  const req = {requestId: pending.requestId, count: pending.count};
+  const checking = action === 'check';
+  viewData.labelIssueRetryId = '';
+  beginLabelAction_(button, checking ? '発行結果を確認中…' : '発行中…');
+  let error;
+  try {
+    const {result} = await apiPost(checking ? 'getLabelIssuance' : 'issueLabel', req);
+    if (checking && result?.found === false) {
+      viewData.labelIssueRetryId = req.requestId;
+    } else {
+      if (result?.requestId !== req.requestId || result.issued !== req.count || !Array.isArray(result.labels) ||
+          result.labels.length !== req.count || !result.startLabelId || !result.endLabelId) {
+        throw new Error('CONNECTION_ERROR');
+      }
+      const receipt = {issued: result.issued, startLabelId: result.startLabelId, endLabelId: result.endLabelId, issuedAt: result.issuedAt};
+      mergeLabelResults_(result.labels);
+      viewData.labelIssueReceipt = receipt;
+      const latestNumber = Number(db.lastLabelIssue?.endLabelId?.slice(3) || 0);
+      if (Number(receipt.endLabelId.slice(3)) >= latestNumber) db.lastLabelIssue = receipt;
+      saveDBCache();
+      try { localStorage.removeItem(labelIssueStoragePrefix_() + req.requestId); } catch (e) {}
+    }
+  } catch (e) {
+    error = ['CONNECTION_ERROR', 'TIMEOUT', 'WRITE_FAILED', 'INTERNAL_ERROR'].includes(e.message)
+      ? new Error(checking ? '発行履歴を取得できませんでした。通信を確認してもう一度照会してください。'
+        : '発行結果を確認できませんでした。「前回の発行結果を確認」を押してください。') : e;
   } finally {
-    hideLoading();
+    endRegistration();
+    rerenderKeepScroll_();
+    if (error) showRegistrationError(error);
   }
 }
 
 function exportLabelCSV() {
-  const unprinted = (db.labels || []).filter(l => l.status === '未印刷');
-  if (unprinted.length === 0) { showToast('未印刷のラベルがありません', 'error'); return; }
-  const rows = [['labelId'], ...unprinted.map(l => [l.labelId])];
-  downloadCSV(rows, 'ラベル印刷用.csv');
-  viewData.showPrintBtn = true;
-  render();
+  if (registrationSaving) return;
+  const previous = labelPrintIds_();
+  const ids = previous.length ? previous : [...new Set(db.labels.filter(l => l.status === '未印刷')
+    .map(l => String(l.labelId).trim().toUpperCase()))];
+  if (!ids.length || ids.some(id => !/^BF-\d+$/.test(id))) {
+    showRegistrationError(new Error('CSVに出力できる未印刷ラベルの番号を確認してください。'));
+    return;
+  }
+  downloadCSV([['labelId'], ...ids.map(id => [id])], 'ラベル印刷用.csv');
+  // 一覧を再取得しても、印刷済みにする対象はこのCSVの番号を使う。
+  rememberLabelPrintIds_(ids);
+  viewData.labelPrintMessage = 'CSVを出力しました。印刷後に対象枚数を確認してください。';
+  rerenderKeepScroll_();
 }
 
-async function markPrinted() {
-  const unprintedIds = (db.labels || []).filter(l => l.status === '未印刷').map(l => l.labelId);
-  if (unprintedIds.length === 0) { showToast('対象ラベルがありません', 'error'); return; }
-  showLoading();
+async function markPrinted(button) {
+  if (!labelSessionReady_()) return;
+  const ids = labelPrintIds_();
+  if (!ids.length) { showRegistrationError(new Error('LABEL_EXPORT_REQUIRED')); return; }
+  beginLabelAction_(button, '印刷済みに更新中…');
+  let error;
   try {
-    await apiPost('updatePrintStatus', { labelIds: unprintedIds });
-    db = await apiGet();
-    showToast('印刷済みに更新しました ✓', 'success');
-    viewData.showPrintBtn = false;
-    render();
-  } catch(e) {
-    showToast('エラーが発生しました', 'error');
+    const {result} = await apiPost('updatePrintStatus', {csvLabelIds: ids});
+    if (!Array.isArray(result?.labels)) throw new Error('CONNECTION_ERROR');
+    const returnedIds = new Set(result.labels.map(label => label.labelId));
+    if (returnedIds.size !== ids.length || ids.some(id => !returnedIds.has(id)) ||
+        result.updated + result.alreadyProcessed !== ids.length) {
+      throw new Error('CONNECTION_ERROR');
+    }
+    mergeLabelResults_(result.labels);
+    const previous = result.alreadyProcessed ? `（すでに反映済み ${result.alreadyProcessed}枚）` : '';
+    viewData.labelPrintMessage = `CSVの対象 ${ids.length}枚を確認しました。印刷済みに更新 ${result.updated}枚${previous}`;
+    rememberLabelPrintIds_([]);
+    saveDBCache();
+  } catch (e) {
+    // サーバーの応答が途切れても同じCSVを保持し、対象を変えずに再試行する。
+    viewData.labelPrintMessage = ['CONNECTION_ERROR', 'TIMEOUT', 'WRITE_FAILED', 'INTERNAL_ERROR'].includes(e.message)
+      ? '更新結果を確認できませんでした。通信を確認して、同じCSVの対象で再試行してください。' : '';
+    if (!viewData.labelPrintMessage) error = e;
   } finally {
-    hideLoading();
+    endRegistration();
+    rerenderKeepScroll_();
+    if (error) showRegistrationError(error);
   }
 }
 
@@ -3235,12 +3381,16 @@ async function prepareLoanRequest_(key, loan) {
     target.imageUrl = imageUrl;
     loan.imageUrl = imageUrl;
   }
-  const requestId = crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2);
+  const requestId = newRegistrationId_();
   const pending = {requestId, device: target, loan};
   pendingLoanRequests.set(key, pending);
   // ストレージに保存できない環境でも、開いている画面では同じIDを使う。
   try { sessionStorage.setItem(key, JSON.stringify(pending)); } catch (e) {}
   return pending;
+}
+
+function newRegistrationId_() {
+  return crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2);
 }
 
 async function saveLoanOperation_(key, pending) {
