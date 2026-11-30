@@ -670,7 +670,7 @@
 
 <script>
 // ========== APP VERSION ==========
-const APP_VERSION = 'v1.19.1';
+const APP_VERSION = 'v1.19.2';
 const PORTAL_URL  = 'https://beaufield.github.io/beaufield-dev/';
 
 // ========== DATA STORE ==========
@@ -768,12 +768,14 @@ async function apiPost(action, data) {
   }
 
   if (!json || json.status !== 'ok' || (json.result && (json.result.success === false || json.result.error))) {
-    throw new Error((json && (json.error || (json.result && json.result.error))) || '保存結果を確認できません');
+    const error = new Error((json && (json.error || (json.result && json.result.error))) || '保存結果を確認できません');
+    if (Array.isArray(json?.result?.conflicts)) error.conflicts = json.result.conflicts;
+    throw error;
   }
   return json;
 }
 
-// LINE WORKS通知の後追い送信（await しない。失敗しても登録処理には影響させない）
+// 通知をサーバー管理する前のGASとの互換用。新版GASの応答は通知状態を返す。
 function notifyAsync(text) {
   if (!text) return;
   apiPost('notify', { text }).catch(e => console.error('notify失敗:', e));
@@ -1067,6 +1069,8 @@ function showRegistrationError(error) {
     RETURN_SCREEN_OUTDATED: '返却結果が未登録の場合は、商品詳細から返却画面を開き直してください。旧版の場合はポータルから最新版を開いてください。',
     RETURN_BEFORE_LOAN: '返却日は貸出日以降の日付を入力してください。',
     DEVICE_STATUS_SCREEN_OUTDATED: 'ポータルから貸出管理の最新版を開き、サーバーとの接続を確認してから操作してください。',
+    DEVICE_EDIT_SCREEN_OUTDATED: 'この画面では商品情報を保存できません。ポータルから最新版を開いてください。',
+    DEVICE_EDIT_CONFLICT: '編集中に同じ項目が更新されたため、今回の編集を保存しませんでした。',
     DATE_UNCHANGED: '現在と異なる返却予定日を入力してください。',
     LABEL_UNAVAILABLE: 'このラベルは使用済みか、まだ使えない状態です。最新のラベル一覧を読み込みます。',
     LABEL_SCREEN_OUTDATED: 'ポータルから貸出管理の最新版を開き直してください。',
@@ -1684,6 +1688,7 @@ function renderDeviceDetail() {
         <div class="history-detail">
           ${l.type==='貸出' ? `${htmlEscape(fmtDate(l.date))} ・ ${htmlEscape(l.loanTo||'—')} ・ ${htmlEscape(l.salesRep||'—')}` : l.type==='延長' ? `${htmlEscape(fmtDate(l.date))} ・ ${htmlEscape(extensionDateChange_(l))}` : `${htmlEscape(fmtDate(l.date))} 返却`}
           ${l.type === '貸出' || l.type === '返却' ? renderLoanEvidence_(l) : ''}
+          ${l !== confirmed ? renderLoanNotification_(l) : ''}
         </div>
       </div>`).join('')}
     </div>` : ''}
@@ -1733,7 +1738,55 @@ function renderLoanResult_(device, loan) {
     <div class="card-header"><h2 class="card-title" id="loan-result-title" tabindex="-1">${htmlEscape(title)}</h2></div>
     ${rows.map(([label, value]) => `<div class="info-row"><span class="info-key">${htmlEscape(label)}</span><span class="info-val">${htmlEscape(value)}</span></div>`).join('')}
     ${!isExtension ? renderLoanEvidence_(loan) : ''}
+    ${renderLoanNotification_(loan)}
   </section>`;
+}
+
+const LOAN_NOTICE_TEXT = {
+  PENDING: '送信待ち', SENDING: '送信処理の結果は未確認です', SENT: '送信済み', FAILED: '送信できませんでした',
+  UNKNOWN: '送信結果は未確認です。LINE WORKSで受信をご確認ください。',
+};
+const loanNoticeRequests = new Set();
+
+function renderLoanNotification_(loan) {
+  const state = loan.notificationState;
+  if (!Object.prototype.hasOwnProperty.call(LOAN_NOTICE_TEXT, state)) return '';
+  const action = state === 'FAILED' ? '通知を再試行' : '通知状況を確認';
+  return `<div class="loan-notice">
+    <span role="status">LINE WORKS通知 ${LOAN_NOTICE_TEXT[state]}</span>
+    ${state !== 'SENT' ? `<button type="button" class="btn btn-outline" onclick="refreshLoanNotification_(${htmlJsArg(String(loan.id))}, ${state === 'FAILED'}, this)">${action}</button>` : ''}
+  </div>`;
+}
+
+async function refreshLoanNotification_(requestId, retry, button) {
+  if (loanNoticeRequests.has(requestId)) return;
+  const loan = db.loans.find(item => String(item.id) === requestId);
+  const userId = currentUser?.user_id;
+  if (!loan || !userId) return;
+  const status = button?.closest('.loan-notice')?.querySelector('[role="status"]');
+  if (_getBfSession()?.user_id !== userId) {
+    if (status) status.textContent = 'LINE WORKS通知の状況を確認するにはポータルからログインしてください。';
+    return;
+  }
+  const idle = button?.textContent;
+  loanNoticeRequests.add(requestId);
+  if (button) { button.disabled = true; button.textContent = '確認中…'; }
+  try {
+    const response = await apiPost('checkLoanNotification', {requestId, deviceId:loan.deviceId, retry});
+    const state = response.result?.state;
+    if (!Object.prototype.hasOwnProperty.call(LOAN_NOTICE_TEXT, state)) throw new Error('CONNECTION_ERROR');
+    if (currentUser?.user_id !== userId) return;
+    const current = db.loans.find(item => String(item.id) === requestId);
+    if (!current) return;
+    current.notificationState = state;
+    saveDBCache();
+    if (currentView === 'deviceDetail' && viewData.deviceId === loan.deviceId) rerenderKeepScroll_();
+  } catch (e) {
+    if (status) status.textContent = '通知状況を取得できませんでした。通信が戻ったら、もう一度確認してください。';
+  } finally {
+    loanNoticeRequests.delete(requestId);
+    if (button) { button.disabled = false; button.textContent = idle; }
+  }
 }
 
 function loanOperationName_(type) {
@@ -2540,6 +2593,11 @@ async function retryProductRegistration_(button) {
 }
 
 // ========== EDIT DEVICE ==========
+const EDIT_FIELD_LABELS = {
+  name: '商品名', type: '区分', maker: 'メーカー名', notes: '備考', makerReturnDueDate: 'メーカー返却期限',
+  imageUrl: '画像1', imageUrl2: '画像2', imageUrl3: '画像3',
+};
+
 function renderEditDevice() {
   const device = db.devices.find(d => d.id === viewData.deviceId);
   if (!device) return '<div class="content"><p>商品が見つかりません</p></div>';
@@ -2549,6 +2607,7 @@ function renderEditDevice() {
     makerReturnDueDate: String(device.makerReturnDueDate || '').split('T')[0].replace(/\//g, '-'),
     notes: String(device.notes || '').trim(),
   };
+  viewData.editExpected = Object.fromEntries(Object.keys(EDIT_FIELD_LABELS).map(field => [field, String(device[field] ?? '')]));
   const activeMakers = (db.makers || []).filter(m => m.active);
   return `
   <div class="header">
@@ -2603,6 +2662,7 @@ function renderEditDevice() {
       <div style="display:flex;gap:8px;flex-wrap:wrap;">${renderImageSlots('edit', [device.imageUrl||null, device.imageUrl2||null, device.imageUrl3||null])}</div>
     </div>
     <p id="registration-error" role="alert"></p>
+    <button type="button" class="btn btn-outline" id="edit-reload" onclick="reloadEditDevice()" hidden>入力を破棄して最新情報を開く</button>
     <button class="btn btn-primary" onclick="submitEditDevice(${htmlNumber(device.id)})">保存する</button>
   </div>`;
 }
@@ -2635,6 +2695,7 @@ function selectTypeEdit(type) {
 async function submitEditDevice(deviceId) {
   if (registrationSaving) return;
   if (!ensureSessionForSave_()) return;
+  if (!db.verifiedDeviceEdits) { showRegistrationError(new Error('DEVICE_EDIT_SCREEN_OUTDATED')); return; }
   const name = document.getElementById('f-edit-name').value.trim();
   const type = document.getElementById('f-edit-type').value;
   const makerDue = document.getElementById('f-edit-maker-due').value;
@@ -2643,7 +2704,7 @@ async function submitEditDevice(deviceId) {
   const target = db.devices.find(d => d.id === deviceId);
   if (!target) { showRegistrationError(new Error('NOT_FOUND')); return; }
   const original = viewData.editOriginal;
-  if (!original) return;
+  if (!original || !viewData.editExpected) return;
   const device = {id: deviceId, _op: 'edit'};
   const makerSelection = document.getElementById('f-edit-maker').value;
   if (makerSelection === '__new__' && !document.getElementById('f-edit-maker-new').value.trim()) {
@@ -2666,7 +2727,9 @@ async function submitEditDevice(deviceId) {
       if (imageUrls[i])   device[key] = imageUrls[i];
       else if (cleared[i]) device[key] = null;
     });
-    // 編集は商品情報だけを送る。状態・貸出先などはサーバー側の最新値を保つ（古い画面で上書きしない）。
+    // 表示時の値と変更内容をセットにし、自動再取得が走っても編集開始時の値で照合する。
+    device.expected = Object.fromEntries(Object.keys(device).filter(key => key in EDIT_FIELD_LABELS)
+      .map(key => [key, viewData.editExpected[key]]));
     const res = await apiPost('saveDevice', device);
     const saved = res.result?.device;
     if (!saved?.id) throw new Error('CONNECTION_ERROR');
@@ -2676,9 +2739,28 @@ async function submitEditDevice(deviceId) {
     goBack();
   } catch(e) {
     showRegistrationError(e);
+    if (e.message === 'DEVICE_EDIT_CONFLICT') {
+      const fields = (e.conflicts || []).map(key => EDIT_FIELD_LABELS[key]).filter(label => typeof label === 'string');
+      if (fields.length) document.getElementById('registration-error').textContent =
+        `${fields.join('、')}が編集中に更新されました。今回の変更は保存されていません。`;
+      document.getElementById('edit-reload').hidden = false;
+    }
   } finally {
     endRegistration();
   }
+}
+
+async function reloadEditDevice() {
+  if (registrationSaving || !ensureSessionForSave_()) return;
+  beginRegistration();
+  try {
+    db = normalizeDB_(await apiGet());
+    lastDBLoadAt = Date.now();
+    saveDBCache();
+    render();
+  } catch (e) {
+    showRegistrationError(e);
+  } finally { endRegistration(); }
 }
 
 // ========== DISPOSE / MAKER RETURN ==========
@@ -2795,36 +2877,26 @@ function showDeviceStatusModal_(deviceId, op) {
     result.textContent = '';
     let receipt, saved, failure, canRetry = false, reopen = false;
     try {
-      if (action === 'check') {
-        const data = await apiGet();
-        if (!Array.isArray(data?.deviceStatusHistory)) throw new Error('CONNECTION_ERROR');
-        const latest = normalizeDB_(data);
-        receipt = latest.deviceStatusHistory.find(row => row.id === pending.requestId);
-        saved = latest.devices.find(d => d.id === deviceId);
-        if (receipt && (!saved || String(receipt.deviceId) !== String(deviceId) || receipt.type !== move.type)) {
-          receipt = null;
+      const response = await apiPost(action === 'check' ? 'getDeviceStatusResult' : 'saveDeviceStatus', pending);
+      const {device: stored, record, canRetry: retryAllowed} = response.result || {};
+      if (String(stored?.id) !== String(deviceId)) throw new Error('CONNECTION_ERROR');
+      if (record) {
+        if (record.id !== pending.requestId || String(record.deviceId) !== String(deviceId) || record.type !== move.type) {
           throw new Error('REQUEST_CONFLICT');
         }
-        db = latest;
-        lastDBLoadAt = Date.now();
-        canRetry = !!saved && saved.status === move.from && String(saved.statusRevision ?? '') === pending.expectedRevision;
-        if (!receipt && !canRetry) throw new Error('STATE_CONFLICT');
-      } else {
-        const response = await apiPost('saveDeviceStatus', pending);
-        const {device: stored, record} = response.result || {};
-        if (String(stored?.id) !== String(deviceId) || record?.id !== pending.requestId || record.type !== move.type) {
-          throw new Error('CONNECTION_ERROR');
-        }
-        saved = normalizeDB_({devices:[stored]}).devices[0];
-        db.devices = db.devices.map(d => d.id === saved.id ? saved : d);
-        if (!db.deviceStatusHistory.some(row => row.id === record.id)) db.deviceStatusHistory.push(record);
-        receipt = record;
+      } else if (action !== 'check' || typeof retryAllowed !== 'boolean') {
+        throw new Error('CONNECTION_ERROR');
       }
+      saved = normalizeDB_({devices:[stored]}).devices[0];
+      db.devices = db.devices.map(d => d.id === saved.id ? saved : d);
+      if (record && !db.deviceStatusHistory.some(row => row.id === record.id)) db.deviceStatusHistory.push(record);
+      receipt = record;
+      canRetry = retryAllowed === true;
       saveDBCache();
     } catch (e) {
       failure = e;
-      reopen = ['STATE_CONFLICT', 'NOT_FOUND', 'REQUEST_CONFLICT'].includes(e.message);
-      if (reopen || ['INVALID_REQUEST', 'FORBIDDEN', 'SCHEMA_MISMATCH'].includes(e.message)) {
+      reopen = action !== 'check' && ['STATE_CONFLICT', 'NOT_FOUND', 'REQUEST_CONFLICT'].includes(e.message);
+      if (reopen || (action !== 'check' && ['INVALID_REQUEST', 'FORBIDDEN', 'SCHEMA_MISMATCH'].includes(e.message))) {
         writeTabDraft_(pendingDeviceStatus, key, null);
         pending = null;
       }
@@ -2854,6 +2926,9 @@ function showDeviceStatusModal_(deviceId, op) {
     } else if (canRetry) {
       result.textContent = '今回の登録はまだ見つかりません。同じ内容で再試行できます。';
       retry.focus();
+    } else if (action === 'check') {
+      result.textContent = '今回の登録は見つかりませんでした。現在の状態が変わったため再試行できません。同じ操作の照会は続けられます。';
+      save.focus();
     }
   }
   save.onclick = () => run(pending ? 'check' : 'save');
@@ -3740,7 +3815,7 @@ async function saveLoanOperation_(key, pending) {
   const historyIndex = db.loans.findIndex(l => String(l.id) === pending.requestId);
   if (historyIndex === -1) db.loans.push(saved.loans[0]);
   else db.loans[historyIndex] = saved.loans[0];
-  // 元の登録が成功したと分かった応答でだけ、従来の通知を送る。
+  // 旧GASから通知文を受け取った場合だけ、従来の入口を使う。
   if (!result.replayed) notifyAsync(result.notifyText);
   return saved.loans[0];
 }
@@ -3794,6 +3869,7 @@ function openConfirmedLoan_(key, loan) {
     navigate('deviceDetail', { deviceId: loan.deviceId });
   }
   document.getElementById('loan-result-title')?.focus({ preventScroll: true });
+  if (loan.notificationState === 'PENDING') refreshLoanNotification_(String(loan.id), false);
 }
 
 function retryLoanOperation_(deviceId, type) {
