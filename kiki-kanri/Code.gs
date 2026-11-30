@@ -2,7 +2,7 @@
 // ビューフィールド 貸出管理アプリ — バックエンド
 // ============================================================
 
-const VERSION  = 'v1.16.1';
+const VERSION  = 'v1.16.2';
 const SHEET_ID      = PropertiesService.getScriptProperties().getProperty('SHEET_ID');
 const AUTH_SHEET_ID = PropertiesService.getScriptProperties().getProperty('AUTH_SHEET_ID');
 // SHEET_ID / AUTH_SHEET_ID / LINEWORKS_WEBHOOK はスクリプトプロパティで管理
@@ -102,7 +102,7 @@ function doPost(e) {
       // v1.14.0: 新しい商品の追加（registerDevice）は営業にも許可する。既存行は変更せず、
       // 印刷済みで未使用のラベルにだけ紐付ける。既存商品の編集・廃棄・ラベル発行は管理者のまま。
       const adminActions = [
-        'saveDevice', 'saveDeviceStatus', 'saveSalesRep', 'deleteSalesRep',
+        'saveDevice', 'saveDeviceStatus', 'getDeviceStatusResult', 'saveSalesRep', 'deleteSalesRep',
         'saveMaker', 'deleteMaker', 'issueLabel', 'getLabelIssuance',
         'updatePrintStatus', 'assignLabel'
       ];
@@ -122,10 +122,12 @@ function doPost(e) {
     let result;
     if      (action === 'saveDevice')          result = saveDevice(data);
     else if (action === 'saveDeviceStatus')    result = saveDeviceStatus(data, auth);
+    else if (action === 'getDeviceStatusResult') result = processDeviceStatus_(data, auth, true);
     else if (action === 'getAllData')          result = getAllData(canAdmin);
     else if (action === 'saveLoan')            result = saveLoan(data);
     else if (action === 'registerDevice')      result = registerDevice(data);
-    else if (action === 'saveLoanTransaction') result = saveLoanTransaction(data, auth);
+    else if (action === 'saveLoanTransaction') result = finishLoanNotification_(saveLoanTransaction(data, auth));
+    else if (action === 'checkLoanNotification') result = processLoanNotification_(data);
     else if (action === 'saveSalesRep')        result = saveSalesRep(data);
     else if (action === 'deleteSalesRep')      result = deleteSalesRep(data.id);
     else if (action === 'uploadImage')         result = uploadImage(data);
@@ -135,7 +137,7 @@ function doPost(e) {
     else if (action === 'getLabelIssuance')    result = getLabelIssuance(data);
     else if (action === 'updatePrintStatus')   result = updatePrintStatus(data);
     else if (action === 'assignLabel')         result = assignLabel(data);
-    else if (action === 'extendDueDate')       result = extendDueDate(data, auth);
+    else if (action === 'extendDueDate')       result = finishLoanNotification_(extendDueDate(data, auth));
     else if (action === 'notify')              result = notify(data);
     else result = { error: 'Unknown action: ' + action };
 
@@ -173,7 +175,8 @@ function getAllData(canAdmin) {
     if (isDeviceStateChange_(String(row.type).trim())) lastChangeIds.set(String(row.deviceId), String(row.id ?? ''));
   });
   devices.forEach(device => { device.statusRevision = lastChangeIds.get(String(device.id)) || ''; });
-  return { devices, loans, salesReps: reps, makers, labels, lastLabelIssue, deviceStatusHistory, protectedDeviceWrites: true };
+  return { devices, loans, salesReps: reps, makers, labels, lastLabelIssue, deviceStatusHistory,
+    protectedDeviceWrites: true, verifiedDeviceEdits: true };
 }
 
 // ─── 汎用シート取得（ヘッダー付き配列をオブジェクト配列に変換） ─
@@ -329,11 +332,7 @@ function saveLoanTransaction(data, auth) {
       changes.loanDate = loan.date; changes.returnDueDate = loan.returnDueDate || '';
       loan.loanTo = changes.loanTo; loan.salesRep = changes.salesRep;
       loan.imageUrl = String(requested.imageUrl || data.device.imageUrl || '');
-      if (loan.imageUrl) {
-        if (!/^https:\/\//i.test(loan.imageUrl)) return {success: false, error: 'INVALID_REQUEST'};
-        // 写真の列がない旧シートも、履歴の追加と同じ更新で列を用意する。
-        addRecordColumns_(loanSheet, loanHeaders, ['imageUrl'], requests);
-      }
+      if (loan.imageUrl && !/^https:\/\//i.test(loan.imageUrl)) return {success: false, error: 'INVALID_REQUEST'};
     } else if (type === '返却') {
       // 確定済みの旧リクエストは上の履歴照合で返す。新規の返却は対象貸出を指定する。
       if (typeof requested.expectedLoanId !== 'string' || typeof requested.expectedLoanDate !== 'string') {
@@ -363,6 +362,10 @@ function saveLoanTransaction(data, auth) {
     }
     delete loan.expectedLoanId;
     delete loan.expectedLoanDate;
+    // データ保存と通知待ちを一括で確定する。通知処理は機器の書込みロックを解放してから行う。
+    loan.notificationState = 'PENDING';
+    const newColumns = type === '貸出' && loan.imageUrl ? ['imageUrl', 'notificationState'] : ['notificationState'];
+    addRecordColumns_(loanSheet, loanHeaders, newColumns, requests);
     // 機器名・メーカー・分類・ラベル等のマスター項目は、クライアントから受け取っても変更しない。
     requests.push(...Object.keys(changes).map(function(field) {
       const col = devHeaders.indexOf(field);
@@ -378,7 +381,7 @@ function saveLoanTransaction(data, auth) {
     if (!applyLendingBatch_(requests)) return {success: false, error: 'WRITE_FAILED'};
     const savedDevice = Object.assign({}, device, changes);
     if (type !== '延長') savedDevice.statusRevision = loan.id;
-    return {success: true, device: savedDevice, loan: loan, notifyText: lendingNotice_(loan, previousDueDate)};
+    return {success: true, device: savedDevice, loan: loan};
   } finally { lock.releaseLock(); }
 }
 
@@ -429,7 +432,6 @@ function applyLendingBatch_(requests) {
 //   _op = 'edit'        … 商品名・区分・メーカー・備考・メーカー返却期限・画像だけ
 // 状態の変更は履歴を同時に保存する saveDeviceStatus が担当する。
 const DEVICE_EDIT_FIELDS_ = ['name', 'type', 'maker', 'notes', 'makerReturnDueDate', 'imageUrl', 'imageUrl2', 'imageUrl3'];
-const DEVICE_KEEP_FIELDS_ = ['id', 'labelId', 'status', 'loanTo', 'loanDate', 'returnDueDate', 'returnDate', 'salesRep', 'createdAt', 'updatedAt'];
 const DEVICE_STATUS_MOVES_ = {
   dispose: {from: '社内', to: '廃棄', type: '廃棄', fields: ['disposalDate', 'disposeNotes', 'disposalBy']},
   makerReturn: {from: '社内', to: 'メーカー返却済', type: 'メーカー返却', fields: ['makerReturnDate', 'makerReturnNotes', 'makerReturnBy']},
@@ -446,6 +448,10 @@ function isDeviceStateChange_(type) {
 }
 
 function saveDeviceStatus(input, auth) {
+  return processDeviceStatus_(input, auth, false);
+}
+
+function processDeviceStatus_(input, auth, checkOnly) {
   const move = input && Object.prototype.hasOwnProperty.call(DEVICE_STATUS_MOVES_, input.op) && DEVICE_STATUS_MOVES_[input.op];
   if (!move || !input.id || typeof input.expectedRevision !== 'string' || !validRequestId_(input.requestId)) {
     return {success: false, error: 'INVALID_REQUEST'};
@@ -486,10 +492,11 @@ function saveDeviceStatus(input, auth) {
       }
       return {success: true, device, record};
     }
-    if (String(device.status || '').trim() !== move.from || device.statusRevision !== input.expectedRevision ||
-        (input.op === 'makerReturn' && String(device.type || '').trim() !== 'メーカー借入')) {
-      return {success: false, error: 'STATE_CONFLICT'};
-    }
+    const canRetry = String(device.status || '').trim() === move.from && device.statusRevision === input.expectedRevision &&
+      (input.op !== 'makerReturn' || String(device.type || '').trim() === 'メーカー借入');
+    // 書込みと同じロックで元のIDと機器を照合し、読み取りだけで再試行の可否を返す。
+    if (checkOnly) return {success: true, device, record: null, canRetry};
+    if (!canRetry) return {success: false, error: 'STATE_CONFLICT'};
     const [dateField, notesField, operatorField] = move.fields;
     const changes = {status: move.to, updatedAt: Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd'),
       [dateField]: restoring ? '' : date, [notesField]: notes, [operatorField]: restoring ? '' : operator};
@@ -508,66 +515,57 @@ function saveDeviceStatus(input, auth) {
 }
 
 function saveDevice(input) {
-  if (!input || typeof input !== 'object') return { success: false, error: 'INVALID_REQUEST' };
-  const op = String(input._op || '');
-  if (op && op !== 'edit') return {success: false, error: 'DEVICE_STATUS_SCREEN_OUTDATED'};
+  if (!input || typeof input !== 'object') return {success: false, error: 'INVALID_REQUEST'};
+  if (input._op && input._op !== 'edit') return {success: false, error: 'DEVICE_STATUS_SCREEN_OUTDATED'};
+  if (input._op !== 'edit' || !input.expected || typeof input.expected !== 'object' || Array.isArray(input.expected)) {
+    return {success: false, error: 'DEVICE_EDIT_SCREEN_OUTDATED'};
+  }
+  if (!input.id) return {success: false, error: 'INVALID_REQUEST'};
+  const owns = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+  const fields = DEVICE_EDIT_FIELDS_.filter(field => owns(input, field));
+  if (fields.some(field => !owns(input.expected, field) || typeof input.expected[field] !== 'string' ||
+      (input[field] != null && typeof input[field] !== 'string'))) return {success: false, error: 'INVALID_REQUEST'};
   const lock = LockService.getScriptLock();
-  try { lock.waitLock(10000); } catch (e) { return { success: false, error: 'BUSY' }; }
+  try { lock.waitLock(10000); } catch (e) { return {success: false, error: 'BUSY'}; }
   try {
-  const sheet = ss.getSheetByName('DeviceMaster');
-  const data = sheet.getDataRange().getValues();
-  const headers = data[0].map(h => String(h).trim());
-  const idCol = headers.indexOf('id');
-  const statusCol = headers.indexOf('status');
-  if (idCol < 0 || statusCol < 0) return { success: false, error: 'SCHEMA_MISMATCH' };
-  const today = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd');
-
-  const existingRow = input.id ? data.findIndex((row, i) => i > 0 && String(row[idCol]) === String(input.id)) : -1;
-  if (existingRow < 1) {
-    // 画面からの新規追加は registerDevice（ラベル割当と同時保存）を使う。
-    if (input.id || op) return { success: false, error: 'NOT_FOUND' };
-    const device = Object.assign({}, input, { id: Date.now(), createdAt: today, updatedAt: today });
-    delete device._op;
-    sheet.appendRow(headers.map(h => device[h] !== undefined && device[h] !== null ? device[h] : ''));
-    return { success: true, device: device };
-  }
-
-  const row = data[existingRow].slice();
-  const currentStatus = String(row[statusCol] || '').trim();
-  const set = function(field, value) {
-    const col = headers.indexOf(field);
-    if (col >= 0) row[col] = value === undefined || value === null ? '' : value;
-  };
-  const has = function(field) { return Object.prototype.hasOwnProperty.call(input, field); };
-
-  if (op === 'edit') {
-    DEVICE_EDIT_FIELDS_.forEach(function(f) { if (has(f)) set(f, input[f]); });
-  } else {
-    // 状態と貸出情報は専用の保存処理で扱う。
-    const requested = String(input.status || '').trim();
-    if (requested && requested !== currentStatus) return {success: false, error: 'DEVICE_STATUS_SCREEN_OUTDATED'};
-    headers.forEach(function(h) {
-      if (DEVICE_KEEP_FIELDS_.indexOf(h) >= 0 || !has(h)) return;
-      set(h, input[h]);
+    const sheet = ss.getSheetByName('DeviceMaster');
+    const rows = sheet.getDataRange().getValues();
+    const headers = rows[0].map(h => String(h).trim());
+    if (!['id', 'updatedAt', ...fields].every(field => headers.includes(field))) {
+      return {success: false, error: 'SCHEMA_MISMATCH'};
+    }
+    const index = rows.findIndex((row, i) => i > 0 && String(row[headers.indexOf('id')]) === String(input.id));
+    if (index < 1) return {success: false, error: 'NOT_FOUND'};
+    const device = sheetRecords_([headers, rows[index]])[0];
+    const changes = {};
+    const conflicts = [];
+    fields.forEach(field => {
+      const current = editableDeviceValue_(field, device[field]);
+      const desired = editableDeviceValue_(field, input[field]);
+      // 応答断後の再送も、すでに同じ値なら変更済みとして扱う。
+      if (current === desired) return;
+      if (current !== editableDeviceValue_(field, input.expected[field])) conflicts.push(field);
+      else changes[field] = desired;
     });
-  }
-  set('updatedAt', today);
-  // 変わったセルだけ書く（触らない列の日付・文字の型を書き直しで変えない）。
-  const original = data[existingRow];
-  row.forEach(function(value, i) {
-    const before = original[i] instanceof Date ? original[i].getTime() : original[i];
-    const after = value instanceof Date ? value.getTime() : value;
-    if (before !== after) sheet.getRange(existingRow + 1, i + 1).setValue(value);
-  });
-
-  const device = {};
-  headers.forEach(function(h, i) {
-    const v = row[i];
-    device[h] = v instanceof Date ? Utilities.formatDate(v, 'Asia/Tokyo', 'yyyy-MM-dd') : v;
-  });
-  return { success: true, device: device };
-
+    if (conflicts.length) return {success: false, error: 'DEVICE_EDIT_CONFLICT', conflicts};
+    if (Object.keys(changes).length) {
+      changes.updatedAt = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd');
+      const requests = Object.keys(changes).map(field => cellUpdate_(sheet.getSheetId(), index, headers.indexOf(field), changes[field]));
+      if (!applyLendingBatch_(requests)) return {success: false, error: 'WRITE_FAILED'};
+    }
+    return {success: true, device: Object.assign(device, changes)};
   } finally { lock.releaseLock(); }
+}
+
+function editableDeviceValue_(field, value) {
+  const text = String(value ?? '');
+  if (field === 'makerReturnDueDate') return text.trim().split('T')[0].replace(/\//g, '-');
+  return field === 'type' ? text.trim() : text;
+}
+
+function cellUpdate_(sheetId, rowIndex, columnIndex, value) {
+  return {updateCells: {start: {sheetId, rowIndex, columnIndex},
+    rows: [{values: [lendingCell_(value)]}], fields: 'userEnteredValue'}};
 }
 
 // ─── 貸出ログ保存 ────────────────────────────────────────────
@@ -580,7 +578,7 @@ function saveLoan(loan) {
   const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
 
   if (!loan.id) loan.id = Date.now();
-  const rowData = headers.map(h => loan[h] !== undefined ? loan[h] : '');
+  const rowData = headers.map(h => h !== 'notificationState' && loan[h] !== undefined ? loan[h] : '');
   sheet.appendRow(rowData);
 
   let notifyText = null;
@@ -985,7 +983,64 @@ function extendDueDate(data, auth) {
   }, auth);
 }
 
-// ─── LINE WORKS通知の後追い送信（フロントから登録応答後に呼ばれる） ─
+// ─── 貸出履歴を使った LINE WORKS 通知 ──────────────────────
+function finishLoanNotification_(result) {
+  if (!result?.success || result.loan?.notificationState !== 'PENDING') return result;
+  try {
+    const loan = result.loan;
+    const notification = processLoanNotification_({requestId: loan.id, deviceId: loan.deviceId});
+    if (notification.success) loan.notificationState = notification.state;
+  } catch (e) {
+    // 通知処理の失敗で、確定済みの貸出を保存エラーにしない。
+    Logger.log('貸出通知の結果を取得できませんでした');
+  }
+  return result;
+}
+
+function processLoanNotification_(input) {
+  if (!input?.deviceId || !validRequestId_(input.requestId)) return {success:false, error:'INVALID_REQUEST'};
+  const lockedUpdate = function(update) {
+    const lock = LockService.getScriptLock();
+    try { lock.waitLock(10000); } catch (e) { return {success:false, error:'BUSY'}; }
+    try {
+      const sheet = ss.getSheetByName('LoanLog');
+      const rows = sheet.getDataRange().getValues();
+      const headers = rows[0].map(h => String(h).trim());
+      const idCol = headers.indexOf('id');
+      const deviceCol = headers.indexOf('deviceId');
+      const row = rows.findIndex((values, i) => i > 0 && String(values[idCol]) === input.requestId &&
+        String(values[deviceCol]) === String(input.deviceId));
+      if (row < 1) return {success:false, error:'NOT_FOUND'};
+      const loan = sheetRecords_([headers, rows[row]])[0];
+      if (!['貸出', '返却', '延長'].includes(loan.type)) return {success:false, error:'NOT_FOUND'};
+      const column = headers.indexOf('notificationState');
+      return update(loan, function(state) {
+        sheet.getRange(row + 1, column + 1).setValue(state);
+        SpreadsheetApp.flush();
+      });
+    } finally { lock.releaseLock(); }
+  };
+  const claimed = lockedUpdate(function(loan, setState) {
+    const state = loan.notificationState || '';
+    if (state !== 'PENDING' && !(state === 'FAILED' && input.retry === true)) return {success:true, state};
+    // 送信前に担当を確定する。別の端末から同時に照会しても送信は一度だけ。
+    setState('SENDING');
+    return {success:true, state:'SENDING', loan};
+  });
+  if (!claimed.loan) return claimed;
+
+  const loan = claimed.loan;
+  const before = /^変更前: (\d{4}-\d{2}-\d{2})$/.exec(String(loan.notes || ''))?.[1] || '';
+  const state = sendLineWorksMessage(lendingNotice_(loan, before));
+  // 応答が確認できない場合や実行中に停止した場合は、重複防止のため自動再送しない。
+  return lockedUpdate(function(current, setState) {
+    if (current.notificationState !== 'SENDING') return {success:true, state:current.notificationState || ''};
+    setState(state);
+    return {success:true, state};
+  });
+}
+
+// 旧貸出履歴APIを使う画面の通知。現在の貸出・返却・延長では上のID付き処理を使う。
 function notify(data) {
   const text = data && String(data.text || '');
   if (!text) return { success: false };
@@ -1001,15 +1056,22 @@ function notify(data) {
 function sendLineWorksMessage(text) {
   try {
     const webhookUrl = PropertiesService.getScriptProperties().getProperty('LINEWORKS_WEBHOOK');
-    if (!webhookUrl) { console.error('LINEWORKS_WEBHOOKが未設定です（スクリプトプロパティを確認）'); return; }
-    UrlFetchApp.fetch(webhookUrl, {
+    if (!webhookUrl) { Logger.log('LINEWORKS_WEBHOOKが未設定です'); return 'FAILED'; }
+    const response = UrlFetchApp.fetch(webhookUrl, {
       method: 'post',
       contentType: 'application/json',
-      payload: JSON.stringify({ body: { text: text } })
+      payload: JSON.stringify({ body: { text: text } }),
+      muteHttpExceptions: true,
+      followRedirects: false,
     });
+    const code = response.getResponseCode();
+    // Incoming Webhook の200は受付成功。400と429はリクエストが拒否された場合に返る。
+    if (code === 200) return 'SENT';
+    Logger.log('LINE WORKS通知 HTTP ' + code);
+    return [400, 429].includes(code) ? 'FAILED' : 'UNKNOWN';
   } catch(e) {
-    // 通知失敗してもメイン処理は継続する
-    console.error('LINE WORKS通知エラー:', e.toString());
+    Logger.log('LINE WORKS通知の応答を確認できませんでした');
+    return 'UNKNOWN';
   }
 }
 
