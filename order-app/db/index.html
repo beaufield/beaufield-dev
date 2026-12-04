@@ -1584,7 +1584,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.101.0-db';
+const APP_VERSION    = 'v1.102.0-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -11428,10 +11428,12 @@ const ProposalSupply = (() => {
     const qty=gap>0?Number.isSafeInteger(lot)&&lot>0?Math.ceil(gap/lot)*lot:null:0,balanceKind=gap>0?'shortage':aboveTarget>0?'above':'covered';
     const comparison=`分析 ${data.analyzedAt||'時刻未確認'}：帳簿在庫${fmt(stock)}＋分析時点の未入荷残${fmt(modelPending)}＋分析後発注${fmt(afterQty)}＝${fmt(position)}個相当（未入荷含む）／基準${fmt(target)}個。`;
     const result=gap>0?`あと${fmt(gap)}個不足。${qty===null?'最低発注数を確認してください。':`発注単位${fmt(lot)}個では追加${fmt(qty)}個が目安です。`}`:aboveTarget>0?`追加不要。分析の基準を${fmt(aboveTarget)}個上回ります。`:'基準を満たすため追加不要です。';
-    const label=gap>0?`あと${fmt(gap)}個不足${qty===null?'':`（追加目安${fmt(qty)}個）`}`:aboveTarget>0?`追加不要・基準を${fmt(aboveTarget)}個上回る`:'追加不要・基準を満たす';
+    // v1.102.0-db: 発注点以上なら赤い不足表示・追加目安は出さない（提案は在庫＋未入荷が発注点を下回ったときだけ出る）
+    const aboveRop=gap>0&&reorderPoint!==null&&position>=reorderPoint;
+    const label=aboveRop?`今は発注不要（発注点${fmt(reorderPoint)}個以上）`:gap>0?`あと${fmt(gap)}個不足${qty===null?'':`（追加目安${fmt(qty)}個）`}`:aboveTarget>0?`追加不要・基準を${fmt(aboveTarget)}個上回る`:'追加不要・基準を満たす';
     const kind=afterQty>0?'ordered':gap>0?(p.refOnly?'reference':'proposal'):modelPending>0?'pending':'sufficient';
-    const ropText=reorderPoint===null||gap<=0?'':position<reorderPoint?` 発注点${fmt(reorderPoint)}個を下回っています（在庫＋未入荷が発注点を下回ると提案に出ます）。`:` 発注点は${fmt(reorderPoint)}個です。在庫＋未入荷が発注点を下回ると提案に出るため、まだ発注の時期ではありません（適正在庫は補充するときに積む目安です）。`;
-    return {...detail,kind,balanceKind,position,gap,aboveTarget,qty,label:(p.refOnly&&gap>0?'参考：':'')+label,note:comparison+result+ropText+(p.refOnly&&gap>0?' 参考商品です。自動選択はしません。':'')+' 未入荷は現物在庫ではありません。分析後の売上・入荷を再分析した結果ではなく、基準超過が直ちに過剰在庫を意味するものではありません。'+recordText};
+    const ropText=reorderPoint===null||gap<=0?'':!aboveRop?` 発注点${fmt(reorderPoint)}個を下回っています（在庫＋未入荷が発注点を下回ると提案に出ます）。`:` 発注点は${fmt(reorderPoint)}個です。在庫＋未入荷が発注点を下回ると提案に出るため、まだ発注の時期ではありません（適正在庫は補充するときに積む目安です）。${qty>0?`今回も発注する場合は発注単位${fmt(lot)}個で${fmt(qty)}個が目安です。`:''}`;
+    return {...detail,kind,balanceKind,position,gap,aboveTarget,qty,aboveRop,label:(p.refOnly&&gap>0&&!aboveRop?'参考：':'')+label,note:comparison+(aboveRop?`適正在庫まであと${fmt(gap)}個です。`:result)+ropText+(p.refOnly&&gap>0?' 参考商品です。自動選択はしません。':'')+' 未入荷は現物在庫ではありません。分析後の売上・入荷を再分析した結果ではなく、基準超過が直ちに過剰在庫を意味するものではありません。'+recordText};
   }
   // 「12/3 6個・11/20 6個」。新しい注文を先に、今日の注文には（今日）を付ける
   const shortDate=(value,now=new Date())=>{
@@ -11507,12 +11509,14 @@ async function refreshQtySupply(product) {
       lastOrder.textContent=`🚚 発注済み・入荷待ち：${ProposalSupply.ordersSummary(decision.orders)}`;
       lastOrder.classList.add('show','pending');document.getElementById('qty-info-row')?.classList.add('show');
     }
-    if(decision.qty>0)rec.dataset.recommended=decision.qty;
+    if(decision.qty>0&&!decision.aboveRop)rec.dataset.recommended=decision.qty;
     if(Number.isFinite(decision.target)) {
       const el=document.getElementById('qty-reorder'),rop=Number.isFinite(decision.reorderPoint)?`
 発注点: ${decision.reorderPoint}`:'';
-      el.textContent=`${decision.stock<decision.target?'⚠️ ':''}適正在庫: ${decision.target}${rop}`;
-      el.className=`qty-reorder show ${decision.stock<decision.target?'warning':'normal'}`;
+      // 発注点が分かるときは「在庫＋未入荷が発注点を下回るか」で赤くする（v1.102.0-db）。分からないときは従来どおり在庫と適正在庫で比べる
+      const warn=Number.isFinite(decision.reorderPoint)&&Number.isFinite(decision.position)?decision.position<decision.reorderPoint:decision.stock<decision.target;
+      el.textContent=`${warn?'⚠️ ':''}適正在庫: ${decision.target}${rop}`;
+      el.className=`qty-reorder show ${warn?'warning':'normal'}`;
     }
     qtySupplyState={code:ProposalSupply.code(product.code),status:'ready',decision};setQtySupplyButton(false);
   } catch(error) {
