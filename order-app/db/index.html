@@ -329,6 +329,7 @@
     .confirm-item:last-child { border-bottom: none; }
     .confirm-item-name { flex: 1; font-size: 14px; font-weight: 500; min-width: 0; word-break: break-all; }
     .confirm-item-qty  { font-size: 16px; font-weight: 700; color: var(--primary); white-space: nowrap; }
+    .confirm-item-supply { margin-top: 3px; font-size: 12px; font-weight: 700; color: #CC0000; }
 
     .cart-output-status { border-left: 4px solid var(--primary); scroll-margin: 72px 0; }
     .cart-output-status[data-result="done"] { border-left-color: var(--success); }
@@ -520,7 +521,7 @@
       white-space: nowrap;
       text-align: center;
     }
-    .qty-reorder.show { display: block; }
+    .qty-reorder.show { display: block; white-space: pre-line; }
     .qty-reorder.warning {
       background: #FFF0F0;
       border: 1px solid #FFBBBB;
@@ -565,6 +566,7 @@
       color: #CC0000;
     }
     .qty-last-order.show { display: block; }
+    .qty-last-order.pending { font-size: 15px; padding: 8px 10px; }
 
     /* トースト */
     .toast {
@@ -1582,7 +1584,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.100.0-db';
+const APP_VERSION    = 'v1.101.0-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -4149,6 +4151,7 @@ function openQtyModal(product, isHandwritten) {
   // 在庫数・直近注文を表示
   const stockEl    = document.getElementById('qty-stock');
   const lastOrderEl = document.getElementById('qty-last-order');
+  lastOrderEl.classList.remove('pending');   // 前の商品の入荷待ち表示を持ち越さない
   const infoRowEl  = document.getElementById('qty-info-row');
 
   const parsedStock = parseFloat(product.stock);
@@ -4617,7 +4620,7 @@ function renderConfirmPage() {
       ? `<span style="font-size:11px;color:var(--text-light);margin-left:4px">
            @${item.purchasePrice.toLocaleString()}円 ＝ ${(item.qty * item.purchasePrice).toLocaleString()}円
          </span>` : '';
-    return `<div class="confirm-item">
+    return `<div class="confirm-item"${item.isHandwritten || !item.code ? '' : ` data-code="${escAttr(ProposalSupply.code(item.code))}"`}>
       <div class="confirm-item-name">
         ${item.isHandwritten ? '<span class="badge-hw">※</span> ' : ''}${escHtml(item.name)}
         ${item.memo ? `<div style="font-size:12px;color:var(--text-light)">${escHtml(item.memo)}</div>` : ''}
@@ -11402,8 +11405,12 @@ const ProposalSupply = (() => {
       orders.push({orderNo:r.orderNo||'',date:r.orderDate||'',qty:Number(r.qty),reflected:false,isDelayed:false});
     const afterQty=orders.filter(r=>r.reflected===false).reduce((s,r)=>s+r.qty,0);
     const target=p?number(p.recommended):number(product.reorderPoint),stock=p?number(p.stock):number(product.stock),modelPending=p?number(p.onOrder):null;
-    const detail={code:c,target,stock,modelPending,afterQty,orders,records:orders.length,analyzedAt:data.analyzedAt||'',balanceKind:'unknown'};
-    const recordText=orders.length?' 注文記録：'+orders.map(r=>`${r.date||'日付不明'} ${fmt(r.qty)}個${r.reflected===false?'（分析後）':''}`).join('、')+'。注文数量には一部入荷済み分を含む場合があります。':'';
+    // 発注点（分析器v1.30.0〜）。在庫＋未入荷がこれを下回ったら提案に出し、適正在庫まで積む。古い分析・適正在庫と同じ値なら出さない
+    const ropRaw=p?number(p.reorderPoint):null,reorderPoint=ropRaw!==null&&ropRaw>=0&&target!==null&&ropRaw<target?ropRaw:null;
+    const detail={code:c,target,stock,modelPending,afterQty,orders,records:orders.length,analyzedAt:data.analyzedAt||'',balanceKind:'unknown',reorderPoint};
+    const recordPart=orders.length?' 注文記録：'+orders.map(r=>`${r.date||'日付不明'} ${fmt(r.qty)}個${r.reflected===false?'（分析後）':''}`).join('、')+'。':'';
+    const recordText=recordPart+(orders.length?'注文数量には一部入荷済み分を含む場合があります。':'');
+    detail.recordPart=recordPart;   // 数量入力欄では注文を上の欄に出すので、説明文からは外す
     const fail=(kind,label,note)=>({...detail,kind,label,qty:null,note:note+recordText});
     if(!data.analysisId)return fail('unknown','分析未確認','公開分析がないため数量の比較はできません。');
     const hidden=rows=>(rows||[]).some(r=>code(typeof r==='object'?r.code:r)===c);
@@ -11423,9 +11430,18 @@ const ProposalSupply = (() => {
     const result=gap>0?`あと${fmt(gap)}個不足。${qty===null?'最低発注数を確認してください。':`発注単位${fmt(lot)}個では追加${fmt(qty)}個が目安です。`}`:aboveTarget>0?`追加不要。分析の基準を${fmt(aboveTarget)}個上回ります。`:'基準を満たすため追加不要です。';
     const label=gap>0?`あと${fmt(gap)}個不足${qty===null?'':`（追加目安${fmt(qty)}個）`}`:aboveTarget>0?`追加不要・基準を${fmt(aboveTarget)}個上回る`:'追加不要・基準を満たす';
     const kind=afterQty>0?'ordered':gap>0?(p.refOnly?'reference':'proposal'):modelPending>0?'pending':'sufficient';
-    return {...detail,kind,balanceKind,position,gap,aboveTarget,qty,label:(p.refOnly&&gap>0?'参考：':'')+label,note:comparison+result+(p.refOnly&&gap>0?' 参考商品です。自動選択はしません。':'')+' 未入荷は現物在庫ではありません。分析後の売上・入荷を再分析した結果ではなく、基準超過が直ちに過剰在庫を意味するものではありません。'+recordText};
+    const ropText=reorderPoint===null||gap<=0?'':position<reorderPoint?` 発注点${fmt(reorderPoint)}個を下回っています（在庫＋未入荷が発注点を下回ると提案に出ます）。`:` 発注点は${fmt(reorderPoint)}個です。在庫＋未入荷が発注点を下回ると提案に出るため、まだ発注の時期ではありません（適正在庫は補充するときに積む目安です）。`;
+    return {...detail,kind,balanceKind,position,gap,aboveTarget,qty,label:(p.refOnly&&gap>0?'参考：':'')+label,note:comparison+result+ropText+(p.refOnly&&gap>0?' 参考商品です。自動選択はしません。':'')+' 未入荷は現物在庫ではありません。分析後の売上・入荷を再分析した結果ではなく、基準超過が直ちに過剰在庫を意味するものではありません。'+recordText};
   }
-  return {code,decide,fmt};
+  // 「12/3 6個・11/20 6個」。新しい注文を先に、今日の注文には（今日）を付ける
+  const shortDate=(value,now=new Date())=>{
+    const m=String(value||'').match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);if(!m)return value||'日付不明';
+    const today=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;
+    return `${Number(m[2])}/${Number(m[3])}${`${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}`===today?'（今日）':''}`;
+  };
+  const ordersSummary=(orders,now)=>[...(orders||[])].sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')))
+    .map(r=>`${shortDate(r.date,now)} ${fmt(r.qty)}個`).join('・');
+  return {code,decide,fmt,shortDate,ordersSummary};
 })();
 async function readProductSupplyData(products) {
   const read=async()=>{
@@ -11484,10 +11500,18 @@ async function refreshQtySupply(product) {
     if(!current())return;
     if(data?.success!==true||!Array.isArray(data.pendingOrders))throw Error('入荷情報の応答を確認できません');
     const decision=ProposalSupply.decide(product,data,_readOrderedLocal(),{excludeOrderNos:[revisionBaseOrderNo].filter(Boolean)});
-    rec.textContent=decision.label;note.textContent=decision.note;
+    rec.textContent=decision.label;note.textContent=decision.recordPart?decision.note.replace(decision.recordPart,' '):decision.note;
+    // 入荷待ちの注文は説明文に埋もれないよう、数量ボタンの上の欄に日付と数量だけを大きく出す（v1.101.0-db）
+    const lastOrder=document.getElementById('qty-last-order');
+    if(lastOrder&&decision.orders?.length) {
+      lastOrder.textContent=`🚚 発注済み・入荷待ち：${ProposalSupply.ordersSummary(decision.orders)}`;
+      lastOrder.classList.add('show','pending');document.getElementById('qty-info-row')?.classList.add('show');
+    }
     if(decision.qty>0)rec.dataset.recommended=decision.qty;
     if(Number.isFinite(decision.target)) {
-      const el=document.getElementById('qty-reorder');el.textContent=`${decision.stock<decision.target?'⚠️ ':''}適正在庫: ${decision.target}`;
+      const el=document.getElementById('qty-reorder'),rop=Number.isFinite(decision.reorderPoint)?`
+発注点: ${decision.reorderPoint}`:'';
+      el.textContent=`${decision.stock<decision.target?'⚠️ ':''}適正在庫: ${decision.target}${rop}`;
       el.className=`qty-reorder show ${decision.stock<decision.target?'warning':'normal'}`;
     }
     qtySupplyState={code:ProposalSupply.code(product.code),status:'ready',decision};setQtySupplyButton(false);
@@ -12796,8 +12820,23 @@ function createOrderSupplyList(rows) {
   }
   return list;
 }
+// 上の注文明細にも入荷待ちの印を付ける。下の一覧と見比べなくても重ねて発注する商品が分かるように（v1.101.0-db）
+function markConfirmListSupply(rows) {
+  const list=document.getElementById('confirm-list');if(!list?.querySelectorAll)return;
+  list.querySelectorAll('.confirm-item-supply').forEach(el=>el.remove());
+  for(const row of rows||[]) {
+    if(!row.attention)continue;
+    for(const item of list.querySelectorAll('.confirm-item[data-code]')) {
+      if(item.dataset.code!==row.code)continue;
+      const mark=document.createElement('div');mark.className='confirm-item-supply';
+      mark.textContent=`🚚 入荷待ち ${ProposalSupply.ordersSummary(row.decision.orders)}`;
+      item.querySelector('.confirm-item-name')?.append(mark);
+    }
+  }
+}
 function paintOrderSupplyReview(review) {
   const host=document.getElementById('confirm-supply-review');if(!host)return;
+  markConfirmListSupply(review.rows);
   const flagged=review.rows.filter(row=>row.attention),others=review.rows.filter(row=>!row.attention);
   const parts=[];
   if(flagged.length) {
@@ -12826,7 +12865,7 @@ function paintOrderSupplyReview(review) {
 let confirmSupplyEpoch=0;
 async function refreshConfirmOrderSupply() {
   const host=document.getElementById('confirm-supply-review');if(!host)return;
-  const epoch=++confirmSupplyEpoch,fingerprint=orderSupplyFingerprint();host.textContent='入荷待ちと分析後の発注を確認中…';
+  const epoch=++confirmSupplyEpoch,fingerprint=orderSupplyFingerprint();host.textContent='入荷待ちと分析後の発注を確認中…';markConfirmListSupply([]);
   if(savedOrderNo){host.textContent='保存済みの発注です。再出力で新しい発注は作成しません。';return;}
   try {
     const review=await readOrderSupplyReview();
