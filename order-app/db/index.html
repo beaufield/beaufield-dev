@@ -1584,7 +1584,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.102.0-db';
+const APP_VERSION    = 'v1.102.1-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -6133,21 +6133,50 @@ async function outputMelosPDF() {
 =================================================== */
 const ADERANS_SUPPLIER_CODE = '82';
 
-// CFコード → 個数欄座標（pdf-lib座標系: 左下原点）
-// PDF: アデランス発注書(スパニストプロ).pdf (595.2 × 841.68 pt、スキャン画像)
-// 個数列 x=487.6（列中央）。5666はブラックプラス業務用1000ml（終売）のため対象外。
-const ADERANS_COORD_MAP = {
-  "5351":   {x:487.6, y:753.9}, "5352":   {x:487.6, y:704.4},
-  "5667":   {x:487.6, y:679.6}, "5353":   {x:487.6, y:654.8},
-  "5668":   {x:487.6, y:630.3}, "6009":   {x:487.6, y:606.0},
-  "6363":   {x:487.6, y:581.3}, "6010":   {x:487.6, y:556.7},
-  "6364":   {x:487.6, y:532.0}, "6011":   {x:487.6, y:507.3},
-  "6365":   {x:487.6, y:482.9}, "70620":  {x:487.6, y:458.2},
-  "5940":   {x:487.6, y:433.5}, "5941":   {x:487.6, y:409.1},
-  "5942":   {x:487.6, y:384.4}, "5943":   {x:487.6, y:359.7},
-  "6969":   {x:487.6, y:335.1}, "6970":   {x:487.6, y:310.4},
-  "6971":   {x:487.6, y:285.8}, "70658":  {x:487.6, y:261.1},
-  "6447":   {x:487.6, y:236.4}, "VLCP01": {x:487.6, y:211.8}
+// 注文書は版ごとに行の並びと位置が違う。雛形（82.pdf）はファイル名を変えずに差し替えるため、
+// 届いたPDFのページの大きさで版を見分け、その版の座標で記入する（差し替え前後のどちらでも誤記入しない）。
+// 座標は pdf-lib座標系（左下原点）。coords の y は数字の下端（ベースライン）。
+const ADERANS_FORMS = {
+  // 2026年12月版（期限：2026年12月末まで）590.64 × 859.44 pt、スキャン画像、回転なし。
+  // 罫線を画像解析して実測：個数列は x=463.1〜521.6（中央 492.4）、行の高さ約25.9pt。
+  // 5666・5940・5943 は個数欄に「終売」と印刷済みのため記入しない。
+  v2: {
+    label: '2026年12月版', width: 590.64, height: 859.44, center: true,
+    coords: {
+      "5351":   {x:492.4, y:766.6}, "5352":   {x:492.4, y:715.0},
+      "5667":   {x:492.4, y:689.1}, "5353":   {x:492.4, y:663.0},
+      "5668":   {x:492.4, y:637.0}, "6009":   {x:492.4, y:611.4},
+      "6363":   {x:492.4, y:585.7}, "6010":   {x:492.4, y:559.7},
+      "6364":   {x:492.4, y:533.7}, "6011":   {x:492.4, y:507.9},
+      "6365":   {x:492.4, y:482.2}, "5941":   {x:492.4, y:430.1},
+      "5942":   {x:492.4, y:404.1}, "7163":   {x:492.4, y:352.6},
+      "7164":   {x:492.4, y:326.8}, "7165":   {x:492.4, y:300.7},
+      "70658":  {x:492.4, y:273.9}, "VLCP01": {x:492.4, y:248.6}
+    },
+    discontinued: ['5666', '5940', '5943'],
+    // 注文日欄（「月」「日」の文字の左に右寄せで書く）
+    date: { y: 214.6, mmRight: 509.5, ddRight: 553.0 }
+  },
+  // 旧版（2026年7月に実装。アデランス発注書(スパニストプロ).pdf 595.2 × 841.68 pt、スキャン画像）
+  // 個数列 x=487.6（数字の左端）。5666はブラックプラス業務用1000ml（終売）のため対象外。
+  v1: {
+    label: '旧版', center: false,
+    coords: {
+      "5351":   {x:487.6, y:753.9}, "5352":   {x:487.6, y:704.4},
+      "5667":   {x:487.6, y:679.6}, "5353":   {x:487.6, y:654.8},
+      "5668":   {x:487.6, y:630.3}, "6009":   {x:487.6, y:606.0},
+      "6363":   {x:487.6, y:581.3}, "6010":   {x:487.6, y:556.7},
+      "6364":   {x:487.6, y:532.0}, "6011":   {x:487.6, y:507.3},
+      "6365":   {x:487.6, y:482.9}, "70620":  {x:487.6, y:458.2},
+      "5940":   {x:487.6, y:433.5}, "5941":   {x:487.6, y:409.1},
+      "5942":   {x:487.6, y:384.4}, "5943":   {x:487.6, y:359.7},
+      "6969":   {x:487.6, y:335.1}, "6970":   {x:487.6, y:310.4},
+      "6971":   {x:487.6, y:285.8}, "70658":  {x:487.6, y:261.1},
+      "6447":   {x:487.6, y:236.4}, "VLCP01": {x:487.6, y:211.8}
+    },
+    discontinued: ['5666'],
+    date: { y: 179.7, mmLeft: 495.7, ddLeft: 534.0 }
+  }
 };
 
 // 商品マスターの「かな」欄が "A" + CFコード の表記になっている前提でCFコードを抽出
@@ -6157,23 +6186,56 @@ function getAderansCFCode(master) {
   return kana.charAt(0) === 'A' ? kana.slice(1) : '';
 }
 
+// 届いた雛形の1ページ目の大きさで版を決める（新版と一致しなければ今までの旧版の座標）
+function getAderansForm(page) {
+  const { width, height } = page.getSize();
+  const v2 = ADERANS_FORMS.v2;
+  const angle = page.getRotation ? (page.getRotation().angle || 0) : 0;
+  return (Math.abs(width - v2.width) < 1 && Math.abs(height - v2.height) < 1 && angle % 360 === 0) ? v2 : ADERANS_FORMS.v1;
+}
+
+// 記入できる商品・終売の商品・自動記入できない商品に分ける
+function planAderansItems(form, items, janKey) {
+  const matched = [], discontinued = [], unmatched = [];
+  for (const item of items) {
+    const master = productMaster.find(p => p.code === item.code || (item[janKey] && p.jan === item[janKey]));
+    const cfCode = getAderansCFCode(master);
+    if (cfCode && form.discontinued.includes(cfCode)) discontinued.push(item);
+    else if (cfCode && form.coords[cfCode]) matched.push({ item, coord: form.coords[cfCode] });
+    else unmatched.push(item);
+  }
+  return { matched, discontinued, unmatched };
+}
+
+function confirmAderansPlan(form, plan) {
+  const parts = [];
+  if (plan.discontinued.length > 0)
+    parts.push(`以下の商品はアデランス発注書（${form.label}）で「終売」になっているため記入しません：\n\n${plan.discontinued.map(i => '・' + i.name).join('\n')}`);
+  if (plan.unmatched.length > 0)
+    parts.push(`以下の商品はアデランス発注書（${form.label}）に自動入力できません（手書き対応が必要）：\n\n${plan.unmatched.map(i => '・' + i.name).join('\n')}`);
+  return parts.length === 0 || confirm(parts.join('\n\n') + '\n\n続けますか？');
+}
+
+// black・blue は呼び出し元（ライブラリの読み込み完了を待つ関数）で作って渡す
+function drawAderansForm(page, font, form, plan, mm, dd, black, blue) {
+  if (mm && dd) {
+    const d = form.date;
+    const m = String(mm), dy = String(dd);
+    const mx = d.mmRight != null ? d.mmRight - font.widthOfTextAtSize(m, 10) : d.mmLeft;
+    const dx = d.ddRight != null ? d.ddRight - font.widthOfTextAtSize(dy, 10) : d.ddLeft;
+    page.drawText(m,  { x: mx, y: d.y, size: 10, font, color: black });
+    page.drawText(dy, { x: dx, y: d.y, size: 10, font, color: black });
+  }
+  for (const { item, coord } of plan.matched) {
+    const text = String(item.qty);
+    const x = form.center ? coord.x - font.widthOfTextAtSize(text, 9) / 2 : coord.x;
+    page.drawText(text, { x, y: coord.y, size: 9, font, color: blue });
+  }
+}
+
 async function outputAderansPDF() {
   if (!(await ensurePdfLibs())) return;
-  const items = cartItems.filter(i => !i.isHandwritten);
-  const matched = [], unmatched = [];
-  for (const item of items) {
-    const master = productMaster.find(p => p.code === item.code || (item.janCode && p.jan === item.janCode));
-    const cfCode = getAderansCFCode(master);
-    if (cfCode && ADERANS_COORD_MAP[cfCode]) {
-      matched.push({ item, coord: ADERANS_COORD_MAP[cfCode] });
-    } else {
-      unmatched.push(item);
-    }
-  }
-  if (unmatched.length > 0) {
-    const names = unmatched.map(i => '・' + i.name).join('\n');
-    if (!confirm(`以下の商品はアデランス発注書に自動入力できません（手書き対応が必要）：\n\n${names}\n\n続けますか？`)) return;
-  }
+  let loading = true;
   showLoading('アデランス発注書を生成中...');
   try {
     const { PDFDocument, StandardFonts, rgb } = PDFLib;
@@ -6181,18 +6243,16 @@ async function outputAderansPDF() {
     const pdfDoc = await PDFDocument.load(pdfBytes);
     const page   = pdfDoc.getPages()[0];
     const font   = await pdfDoc.embedFont(StandardFonts.Helvetica);
-    const black  = rgb(0, 0, 0);
-    const blue   = rgb(0, 0, 0.7);
+    const form   = getAderansForm(page);
+    const plan   = planAderansItems(form, cartItems.filter(i => !i.isHandwritten), 'janCode');
 
-    // 注文日を記入（月・日のみ）
+    hideLoading(); loading = false;
+    if (!confirmAderansPlan(form, plan)) return;
+    showLoading('アデランス発注書を生成中...'); loading = true;
+
+    // 注文日（月・日のみ）と各商品の個数を記入
     const [, mm, dd] = currentOrder.date.split('-').map(Number);
-    page.drawText(String(mm), { x: 495.7, y: 179.7, size: 10, font, color: black });
-    page.drawText(String(dd), { x: 534.0, y: 179.7, size: 10, font, color: black });
-
-    // 各商品の個数を記入
-    for (const { item, coord } of matched) {
-      page.drawText(String(item.qty), { x: coord.x, y: coord.y, size: 9, font, color: blue });
-    }
+    drawAderansForm(page, font, form, plan, mm, dd, rgb(0, 0, 0), rgb(0, 0, 0.7));
 
     await _saveBeforeExternalOutput('メーカー発注書');
     const pdfBytesOut = await pdfDoc.save();
@@ -6200,10 +6260,10 @@ async function outputAderansPDF() {
     const dateStr = currentOrder.date.replace(/-/g, '');
     downloadBlob(blob, `アデランス発注書_${dateStr}.pdf`);
     _finishExternalOutput();
-    showToast(`アデランス発注書を出力しました（自動記入: ${matched.length}件）`, 'success');
+    showToast(`アデランス発注書（${form.label}）を出力しました（自動記入: ${plan.matched.length}件）`, 'success');
   } catch(e) {
     showToast('PDFエラー: ' + e.message, 'error');
-  } finally { hideLoading(); }
+  } finally { if (loading) hideLoading(); }
 }
 
 async function outputPDF() {
@@ -7033,20 +7093,7 @@ async function reOutputAderansPDF(orderNo) {
     items = confirmed.items;
   }
 
-  const matched = [], unmatched = [];
-  for (const item of items.filter(i => !i.isHandwritten)) {
-    const master = productMaster.find(p => p.code === item.code || (item.jan && p.jan === item.jan));
-    const cfCode = getAderansCFCode(master);
-    if (cfCode && ADERANS_COORD_MAP[cfCode]) {
-      matched.push({ item, coord: ADERANS_COORD_MAP[cfCode] });
-    } else {
-      unmatched.push(item);
-    }
-  }
-  if (unmatched.length > 0) {
-    const names = unmatched.map(i => '・' + i.name).join('\n');
-    if (!confirm(`以下の商品は自動入力できません（手書き対応が必要）：\n\n${names}\n\n続けますか？`)) return;
-  }
+  let loading = true;
   showLoading('アデランス発注書を生成中...');
   try {
     const { PDFDocument, StandardFonts, rgb } = PDFLib;
@@ -7054,25 +7101,24 @@ async function reOutputAderansPDF(orderNo) {
     const pdfDoc = await PDFDocument.load(pdfBytes);
     const page   = pdfDoc.getPages()[0];
     const font   = await pdfDoc.embedFont(StandardFonts.Helvetica);
-    const black  = rgb(0, 0, 0);
-    const blue   = rgb(0, 0, 0.7);
+    // 再出力も「今の雛形」の版で記入する（行の位置は版ごとに違うため）
+    const form   = getAderansForm(page);
+    const plan   = planAderansItems(form, items.filter(i => !i.isHandwritten), 'jan');
+
+    hideLoading(); loading = false;
+    if (!confirmAderansPlan(form, plan)) return;
+    showLoading('アデランス発注書を生成中...'); loading = true;
 
     const [, mm, dd] = (orderInfo.date || '').split('/').map(Number);
-    if (mm) {
-      page.drawText(String(mm), { x: 495.7, y: 179.7, size: 10, font, color: black });
-      page.drawText(String(dd), { x: 534.0, y: 179.7, size: 10, font, color: black });
-    }
-    for (const { item, coord } of matched) {
-      page.drawText(String(item.qty), { x: coord.x, y: coord.y, size: 9, font, color: blue });
-    }
+    drawAderansForm(page, font, form, plan, mm, dd, rgb(0, 0, 0), rgb(0, 0, 0.7));
     const pdfBytesOut = await pdfDoc.save();
     const blob = new Blob([pdfBytesOut], { type: 'application/pdf' });
     const dateStr = (orderInfo.date || '').replace(/\//g, '');
     downloadBlob(blob, `アデランス発注書_${dateStr}_${orderNo}.pdf`);
-    showToast(`アデランス発注書を再出力しました（自動記入: ${matched.length}件）`, 'success');
+    showToast(`アデランス発注書（${form.label}）を再出力しました（自動記入: ${plan.matched.length}件）`, 'success');
   } catch(e) {
     showToast('PDFエラー: ' + e.message, 'error');
-  } finally { hideLoading(); }
+  } finally { if (loading) hideLoading(); }
 }
 
 // 履歴から複製して発注開始
