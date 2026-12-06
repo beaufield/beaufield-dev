@@ -1584,7 +1584,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.103.0-db';
+const APP_VERSION    = 'v1.104.0-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -7202,13 +7202,13 @@ async function copyOrderFromHistory(orderNo) {
   // 発注先マスターからFAX等を補完
   const sup = masters.suppliers.find(s => s.code === orderInfo.supplierCode);
 
-  // 今日の日付で currentOrder を設定
+  // 発注日の初期値（当日、土日祝なら翌営業日）で currentOrder を設定
   currentOrder = {
     supplierCode: orderInfo.supplierCode,
     supplierName: orderInfo.supplierName,
     fax:          sup ? (sup.fax || '') : (orderInfo.fax || ''),
     staff:        currentUser.name,
-    date:         getTodayStr(),
+    date:         defaultOrderDateStr(),
     outputType:   ''
   };
 
@@ -7822,15 +7822,38 @@ function shiftDateStr(baseStr, days) {
 }
 function orderDateMin() { return shiftDateStr(getTodayStr(), -ORDER_DATE_PAST_LIMIT_DAYS); }
 function orderDateMax() { return shiftDateStr(getTodayStr(),  ORDER_DATE_FUTURE_LIMIT_DAYS); }
+// 発注日の初期値はメーカーの営業日（土日・祝日休み）に寄せる（v1.104.0-db・本人依頼 2026-12-06）。
+// 当社の定休日（日月祝）とは別物。初期値だけの話で、手で土日祝を選ぶのは今までどおりできる。
+// 祝日は DB の app.order_closed_day（supabase/migrations/0009）と同じ2026・2027年分。
+// 2028年以降は土日だけで判定するので、年末までに両方へ足すこと
+const MAKER_HOLIDAYS = new Set([
+  '2026-01-01','2026-01-12','2026-02-11','2026-02-23','2026-03-20','2026-04-29','2026-05-03','2026-05-04',
+  '2026-05-05','2026-05-06','2026-07-20','2026-08-11','2026-09-21','2026-09-22','2026-09-23','2026-10-12',
+  '2026-11-03','2026-11-23',
+  '2027-01-01','2027-01-11','2027-02-11','2027-02-23','2027-03-21','2027-03-22','2027-04-29','2027-05-03',
+  '2027-05-04','2027-05-05','2027-07-19','2027-08-11','2027-09-20','2027-09-23','2027-10-11','2027-11-03',
+  '2027-11-23'
+]);
+function isMakerClosedDay(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dow = new Date(y, m - 1, d).getDay();
+  return dow === 0 || dow === 6 || MAKER_HOLIDAYS.has(dateStr);
+}
+// 当日がメーカーの休み（土日祝）なら翌営業日。許可範囲（7日先まで）を超えるときは当日のまま
+function defaultOrderDateStr() {
+  let s = getTodayStr();
+  while (isMakerClosedDay(s) && s < orderDateMax()) s = shiftDateStr(s, 1);
+  return isMakerClosedDay(s) ? getTodayStr() : s;
+}
 function isOrderDateAllowed(v) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(v || ''))) return false;
   return v >= orderDateMin() && v <= orderDateMax();
 }
-// 発注タブで設定済みの日付を引き継ぐ。未設定・範囲外なら当日にフォールバックする
+// 発注タブで設定済みの日付を引き継ぐ。未設定・範囲外なら初期値（当日、土日祝なら翌営業日）にフォールバックする
 function resolveOrderDate() {
   const el = document.getElementById('input-date');
   const v  = el ? el.value : '';
-  return isOrderDateAllowed(v) ? v : getTodayStr();
+  return isOrderDateAllowed(v) ? v : defaultOrderDateStr();
 }
 // 発注日の変更。出力前（savedOrderNoが未設定）かつ送信中でない（orderRequestIdが未設定）
 // ときだけ許可する。_newOrderOutboxEntry は最初に固定したpayloadをorderRequestId経由で
@@ -7859,7 +7882,7 @@ function changeOrderDate(value) {
 
 // 3か所（発注タブ・商品入力・確認）の日付入力欄を currentOrder.date に合わせる
 function syncOrderDateInputs() {
-  const v = (currentOrder && currentOrder.date) ? currentOrder.date : getTodayStr();
+  const v = (currentOrder && currentOrder.date) ? currentOrder.date : defaultOrderDateStr();
   ['input-date', 'order-date-edit', 'confirm-date-edit'].forEach(id => {
     const el = document.getElementById(id);
     if (!el) return;
