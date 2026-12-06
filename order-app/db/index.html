@@ -1584,7 +1584,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.102.1-db';
+const APP_VERSION    = 'v1.103.0-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -4591,6 +4591,20 @@ function renderConfirmMinOrder() {
   return note ? `<div style="margin-top:8px">${note}</div>` : '';
 }
 
+/* === CONFIRM JAN SORT (test:confirm-jan-sort) === */
+// 発注内容確認の一覧はJANコード順で見せる（v1.103.0-db）。入力順のままだと最終確認で探しにくいため。
+// 並べ替えるのは表示用のコピーだけ。発注書・CSV・保存に使う cartItems の順番（入力順）は変えない。
+// JANはカートの janCode、無ければ商品マスターから引く。JANの無い商品（手書き等）は末尾に入力順のまま
+function confirmItemsByJan(items) {
+  const janByCode = new Map((typeof productMaster !== 'undefined' ? productMaster : []).map(p => [p.code, String(p.jan || '')]));
+  const janOf = item => String(item.janCode || (item.code ? janByCode.get(item.code) : '') || '').trim();
+  return items.map((item, idx) => ({ item, idx, jan: janOf(item) })).sort((a, b) => {
+    if ((a.jan !== '') !== (b.jan !== '')) return a.jan !== '' ? -1 : 1;
+    return a.jan.localeCompare(b.jan, undefined, { numeric: true }) || a.idx - b.idx;
+  }).map(r => r.item);
+}
+/* === /CONFIRM JAN SORT === */
+
 function renderConfirmPage() {
   const confirmSup = masters.suppliers.find(s => s.code === currentOrder.supplierCode);
   // 出力済み（savedOrderNo）・送信中（orderRequestId）は日付編集不可。それ以外は編集欄を出す
@@ -4615,7 +4629,7 @@ function renderConfirmPage() {
   const hasPrices   = cartItems.some(i => !i.isHandwritten && i.purchasePrice > 0);
   const totalAmount = cartItems.reduce((s, i) => s + i.qty * (i.purchasePrice || 0), 0);
 
-  document.getElementById('confirm-list').innerHTML = cartItems.map(item => {
+  document.getElementById('confirm-list').innerHTML = confirmItemsByJan(cartItems).map(item => {
     const subtotal = item.purchasePrice > 0
       ? `<span style="font-size:11px;color:var(--text-light);margin-left:4px">
            @${item.purchasePrice.toLocaleString()}円 ＝ ${(item.qty * item.purchasePrice).toLocaleString()}円
