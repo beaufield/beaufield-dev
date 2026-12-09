@@ -8,7 +8,7 @@
 //   AUTH_GAS_URL        : portal GAS WebApp URL（セッション検証用）
 //   PRICE_AUDIT_FOLDER_ID : 特価もれ検出の集計CSV(price_audit_seed.csv/price_audit_activity.csv)保管Driveフォルダ ID
 
-const VERSION = 'v2.40.2';
+const VERSION = 'v2.40.4';
 
 // ===================== 設定 =====================
 const BCART_BASE_URL = 'https://api.bcart.jp/api/v1';
@@ -2837,11 +2837,12 @@ function getSpecialPriceScreen_(params) {
 
 function getSpecialPriceData() {
   return apiTimed_('specialData', () => {
+  const hiddenCopyId = spCopyHiddenGroupId_();
   const groupSheet = getOrCreateSheet(SHEET_SP_GROUPS);
   const groupRows = apiReadFull_(groupSheet);
   const groups = [];
   for (let i = 1; i < groupRows.length; i++) {
-    if (groupRows[i][0]) {
+    if (groupRows[i][0] && String(groupRows[i][0]) !== hiddenCopyId) {
       groups.push({
         group_id:       String(groupRows[i][0]),
         group_name:     String(groupRows[i][1]),
@@ -2856,11 +2857,13 @@ function getSpecialPriceData() {
     }
   }
 
+  const visibleGroupIds = new Set(groups.map(group => group.group_id));
+  const isUnpublishedCopy = id => id === hiddenCopyId || (/^GC[A-F0-9]{32}$/.test(id) && !visibleGroupIds.has(id));
   const detailSheet = getOrCreateSheet(SHEET_SP_DETAILS);
   const detailRows = apiReadFull_(detailSheet);
   const details = [];
   for (let i = 1; i < detailRows.length; i++) {
-    if (detailRows[i][0]) {
+    if (detailRows[i][0] && !isUnpublishedCopy(String(detailRows[i][1]))) {
       details.push({
         detail_id:        String(detailRows[i][0]),
         group_id:         String(detailRows[i][1]),
@@ -2878,7 +2881,7 @@ function getSpecialPriceData() {
   const vfRows = apiReadFull_(vfSheet);
   const vfDetails = [];
   for (let i = 1; i < vfRows.length; i++) {
-    if (vfRows[i][0]) {
+    if (vfRows[i][0] && !isUnpublishedCopy(String(vfRows[i][1]))) {
       vfDetails.push({
         detail_id:        String(vfRows[i][0]),
         group_id:         String(vfRows[i][1]),
@@ -3182,11 +3185,15 @@ function spSnapshotSchema_(sheetName, write) {
 }
 
 function spReadModel_(recoveryWrites) {
+  const hiddenCopyId = spCopyHiddenGroupId_();
   const groups = {};
-  const groupRows = apiReadFull_(getOrCreateSheet(SHEET_SP_GROUPS));
+  const groupSheet = getOrCreateSheet(SHEET_SP_GROUPS);
+  const groupRows = apiReadFull_(groupSheet);
+  let lateGroupIds;
   groupRows.slice(1).forEach(row => {
     if (!row[0]) return;
     const id = String(row[0]);
+    if (id === hiddenCopyId) return;
     if (groups[id]) throw new Error('導入サロングループIDが重複しています');
     const codes = String(row[6] || '').split(',').map(x => x.trim()).filter(Boolean);
     const resolved = resolveCustomerCodes(codes);
@@ -3205,9 +3212,21 @@ function spReadModel_(recoveryWrites) {
     const schema = spSnapshotSchema_(sheetName, false);
     const rows = apiReadFull_(schema.sheet);
     rows.slice(1).forEach((row, index) => {
-      if (!row[0]) return;
+      if (!row[0] || (sheetName === SHEET_SP_DETAILS && hiddenCopyId && String(row[1]) === hiddenCopyId)) return;
       const group = sheetName === SHEET_SP_DETAILS ? groups[String(row[1])] : null;
-      if (sheetName === SHEET_SP_DETAILS && !group) throw new Error('特価明細の所属グループが見つかりません');
+      if (sheetName === SHEET_SP_DETAILS && !group) {
+        const groupId = String(row[1]);
+        // グループ一覧の読取りと明細読取りの間に複製が進んだ場合だけ、次の読取りまで表示を待つ。
+        if (/^GC[A-F0-9]{32}$/.test(groupId)) {
+          if (!lateGroupIds) {
+            const lateCopyId = spCopyHiddenGroupId_();
+            lateGroupIds = new Set(groupSheet.getRange(1, 1, groupSheet.getLastRow(), 1).getValues().map(([id]) => String(id)));
+            lateGroupIds.add(lateCopyId);
+          }
+          if (lateGroupIds.has(groupId)) return;
+        }
+        throw new Error('特価明細の所属グループが見つかりません');
+      }
       const ready = schema.exists && String(row[schema.start + 1] || '') === 'v1';
       if (schema.exists && row[schema.start + 1] && !ready) throw new Error('未対応の特価反映状態です');
       let members = [];
@@ -3667,6 +3686,99 @@ function writeAppliedMemberIds_(groupId, memberIds) {
 
 // 複製はアプリ内の新規設定保存だけ。BCARTの価格・表示APIは呼ばない。
 const SP_COPY_PENDING_KEY_ = 'SP_GROUP_COPY_PENDING_V1';
+const SP_COPY_JOURNAL_SHEET_ = '特別価格_複製作業';
+const SP_COPY_JOURNAL_HEADER_ = 'group_copy_journal_v1';
+const SP_COPY_BATCH_ROWS_ = 100;
+
+// 正本と同じファイルに復旧控えを置く。作成はGASエディタから明示実行する。
+function setupGroupCopyJournal() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    setupGroupCopyJournal_();
+    SpreadsheetApp.flush();
+  } finally { lock.releaseLock(); }
+}
+
+function setupGroupCopyJournal_() {
+  const ss = getDataSpreadsheet_();
+  let sheet = ss.getSheetByName(SP_COPY_JOURNAL_SHEET_);
+  if (!sheet) {
+    sheet = ss.insertSheet(SP_COPY_JOURNAL_SHEET_);
+    sheet.getRange(1, 1).setValue(SP_COPY_JOURNAL_HEADER_);
+  } else if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1).setValue(SP_COPY_JOURNAL_HEADER_);
+  } else if (sheet.getRange(1, 1).getValue() !== SP_COPY_JOURNAL_HEADER_) {
+    throw new Error('複製作業シートの見出しが一致しません。管理者に確認してください');
+  }
+  if (!sheet.isSheetHidden()) sheet.hideSheet();
+}
+
+function spCopyJournalSheet_() {
+  const sheet = getDataSpreadsheet_().getSheetByName(SP_COPY_JOURNAL_SHEET_);
+  if (!sheet || sheet.getRange(1, 1).getValue() !== SP_COPY_JOURNAL_HEADER_) {
+    throw new Error('複製保存の準備ができていません。管理者に確認してください');
+  }
+  return sheet;
+}
+
+function spCopyEnsureRows_(sheet, lastRow) {
+  const max = sheet.getMaxRows();
+  if (lastRow > max) sheet.insertRowsAfter(max, lastRow - max);
+}
+
+function spCopyClearJournal_(sheet) {
+  const count = sheet.getLastRow() - 1;
+  if (count > 0) sheet.getRange(2, 1, count, 1).clearContent();
+}
+
+function spCopyLoadPending_(state) {
+  // 旧版で作成済みの復旧控えも読み出す。
+  if (!state.journalCells) return state;
+  const cells = spCopyJournalSheet_().getRange(2, 1, state.journalCells, 1).getValues();
+  const encoded = cells.map(([value]) => String(value).slice(1)).join('');
+  if (spHash_(encoded) !== state.journalHash) {
+    throw new Error('複製の復旧控えを照合できません。管理者に確認してください');
+  }
+  const pending = JSON.parse(encoded);
+  if (pending.requestId !== state.requestId || pending.newId !== state.newId) {
+    throw new Error('複製の復旧控えが一致しません。管理者に確認してください');
+  }
+  return pending;
+}
+
+function spCopyStartJournal_(props, pending) {
+  const sheet = spCopyJournalSheet_();
+  const encoded = JSON.stringify(pending);
+  // セルの文字数制限に収める。接頭文字で数値や数式への変換を防ぐ。
+  const rows = encoded.match(/.{1,16000}/gsu).map(part => ['#' + part]);
+  const state = { requestId: pending.requestId, newId: pending.newId, completedRows: 0,
+    journalCells: rows.length, journalHash: spHash_(encoded) };
+  spCopyEnsureRows_(sheet, rows.length + 1);
+  spCopyClearJournal_(sheet);
+  sheet.getRange(2, 1, rows.length, 1).setValues(rows);
+  SpreadsheetApp.flush();
+  spCopyLoadPending_(state);
+  // 控えの再読が済むまで、通常の特価更新を止める目印は付けない。
+  props.setProperty(SP_COPY_PENDING_KEY_, JSON.stringify(state));
+  return state;
+}
+
+function spCopyHiddenGroupId_() {
+  const raw = PropertiesService.getScriptProperties().getProperty(SP_COPY_PENDING_KEY_);
+  const state = raw ? JSON.parse(raw) : null;
+  return state && state.journalCells ? state.newId : '';
+}
+
+function spCopyProgress_(pending, completedRows) {
+  const detailCount = pending.detailRows.length;
+  const viewCount = pending.viewRows.length;
+  const remainingDetails = Math.max(0, detailCount - completedRows);
+  const remainingViews = viewCount - Math.max(0, completedRows - detailCount);
+  const remainingSteps = Math.ceil(remainingDetails / SP_COPY_BATCH_ROWS_) + Math.ceil(remainingViews / SP_COPY_BATCH_ROWS_) + 1;
+  return { savedRows: completedRows, totalRows: detailCount + viewCount, remainingSteps: remainingSteps,
+    groupName: pending.form.group_name };
+}
 
 function spCopySource_(groupId) {
   const groupRows = apiReadFull_(getOrCreateSheet(SHEET_SP_GROUPS));
@@ -3699,14 +3811,16 @@ function getCustomerGroupDuplicatePreview(params) {
   try {
     const raw = PropertiesService.getScriptProperties().getProperty(SP_COPY_PENDING_KEY_);
     if (raw) {
-      const pending = JSON.parse(raw);
+      const state = JSON.parse(raw);
+      const pending = spCopyLoadPending_(state);
       if (pending.sourceGroup.group_id !== String(params.source_group_id)) {
         return { ok: false, error: '前回の複製保存が未完了です。「' + pending.sourceGroup.group_name + '」の複製画面で保存を再開してください' };
       }
       const source = { group: pending.sourceGroup, token: pending.sourceToken,
         items: pending.detailRows.map(r => ({ product_set_id: r[2], product_no: r[3], product_set_name: r[4], unit_price: r[5] })),
         viewItems: pending.viewRows.map(r => ({ product_set_id: r[2], product_no: r[3], product_set_name: r[4] })) };
-      return { ok: true, source: source, resume: pending.form, copy_request_id: pending.requestId };
+      return { ok: true, source: source, resume: pending.form, copy_request_id: pending.requestId,
+        copy_progress: spCopyProgress_(pending, state.completedRows || 0) };
     }
     return { ok: true, source: spCopySource_(params.source_group_id) };
   } catch (e) { return { ok: false, error: e.message }; }
@@ -3727,35 +3841,41 @@ function spCopyComparableRow_(sheetName, row) {
   return normalized;
 }
 
-function spCopyWriteRows_(sheetName, rows) {
+function spCopyMissingRows_(sheetName, existing, rows) {
+  const expected = new Map(rows.map(row => [row[0], JSON.stringify(spCopyComparableRow_(sheetName, row))]));
+  const found = new Set();
+  existing.slice(1).forEach(row => {
+    const id = String(row[0]);
+    if (!expected.has(id)) return;
+    const width = rows[0].length;
+    if (found.has(id) || JSON.stringify(spCopyComparableRow_(sheetName, row.slice(0, width))) !== expected.get(id)) {
+      throw new Error('複製先の保存内容が変わりました。管理者の確認が必要です');
+    }
+    found.add(id);
+  });
+  return rows.filter(row => !found.has(row[0]));
+}
+
+function spCopyWriteRows_(sheetName, rows, verifyOnly) {
   if (!rows.length) return;
   const sheet = getOrCreateSheet(sheetName);
   const existing = apiReadFull_(sheet);
-  const missing = [];
-  rows.forEach(row => {
-    const found = existing.slice(1).filter(r => String(r[0]) === row[0]);
-    if (found.length > 1 || (found.length && spHash_(spCopyComparableRow_(sheetName, found[0].slice(0, row.length))) !== spHash_(spCopyComparableRow_(sheetName, row)))) {
-      throw new Error('複製先の保存内容が変わりました。管理者の確認が必要です');
-    }
-    if (!found.length) missing.push(row);
-  });
-  if (missing.length) {
-    const range = sheet.getRange(sheet.getLastRow() + 1, 1, missing.length, missing[0].length);
+  const missing = spCopyMissingRows_(sheetName, existing, rows);
+  if (missing.length && !verifyOnly) {
+    const start = sheet.getLastRow() + 1;
+    spCopyEnsureRows_(sheet, start + missing.length - 1);
+    const range = sheet.getRange(start, 1, missing.length, missing[0].length);
     // IDのカンマ連結・品番・コードを文字列として保持する。
     range.setNumberFormat('@');
-    // 真偽値は既存の列契約に合わせる。価格列は数値の書式で保存する。
-    if (sheetName === SHEET_SP_DETAILS) sheet.getRange(sheet.getLastRow() + 1, 6, missing.length, 1).setNumberFormat('0.########');
+    if (sheetName === SHEET_SP_DETAILS) sheet.getRange(start, 6, missing.length, 1).setNumberFormat('0.########');
     range.setValues(missing.map(row => row.map((value, column) => {
       if (sheetName === SHEET_SP_GROUPS && column === 5) value = value === true ? 'TRUE' : 'FALSE';
       return typeof value === 'string' && value.startsWith('=') ? "'" + value : value;
     })));
     SpreadsheetApp.flush();
+    if (!spCopyMissingRows_(sheetName, apiReadFull_(sheet), rows).length) return;
   }
-  const check = apiReadFull_(sheet);
-  rows.forEach(row => {
-    const found = check.slice(1).filter(r => String(r[0]) === row[0]);
-    if (found.length !== 1 || spHash_(spCopyComparableRow_(sheetName, found[0].slice(0, row.length))) !== spHash_(spCopyComparableRow_(sheetName, row))) throw new Error('複製の保存結果を照合できません。同じ複製画面で保存を再試行してください');
-  });
+  if (missing.length) throw new Error('複製の保存結果を照合できません。管理者に確認してください');
 }
 
 function duplicateCustomerGroup(params) {
@@ -3764,13 +3884,14 @@ function duplicateCustomerGroup(params) {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) throw new Error('複製の確認情報がありません。複製画面を開き直してください');
   const newId = 'GC' + requestId.replace(/-/g, '').toUpperCase();
   const raw = props.getProperty(SP_COPY_PENDING_KEY_);
-  let pending;
+  let state, pending;
   if (raw) {
-    pending = JSON.parse(raw);
-    if (pending.requestId !== requestId) throw new Error('前回の複製保存を完了してから操作してください');
+    state = JSON.parse(raw);
+    if (state.requestId !== requestId) throw new Error('前回の複製保存を完了してから操作してください');
+    pending = spCopyLoadPending_(state);
   } else {
     const completed = apiReadFull_(getOrCreateSheet(SHEET_SP_GROUPS)).slice(1).find(r => String(r[0]) === newId);
-    if (completed) return { ok: true, group_id: newId, alreadyCreated: true, message: '前回保存したグループを確認しました。重複作成していません' };
+    if (completed) return { ok: true, done: true, group_id: newId, alreadyCreated: true, message: '前回保存したグループを確認しました。重複作成していません' };
     const source = spCopySource_(params.source_group_id);
     if (!params.source_token || params.source_token !== source.token) throw new Error('複製元が確認後に変わりました。複製画面を開き直してください');
     const name = String(params.group_name || '').trim();
@@ -3780,10 +3901,11 @@ function duplicateCustomerGroup(params) {
     const ids = spIds_(params.member_ids || '').join(',');
     const codes = [...new Set(String(params.customer_codes || '').split(',').map(v => v.trim()).filter(Boolean))].join(',');
     if (!Array.isArray(params.items) || params.items.length !== source.items.length) throw new Error('複製する価格明細が一致しません。複製画面を開き直してください');
+    const allowedIds = new Set(source.items.map(item => item.product_set_id));
     const prices = new Map();
     params.items.forEach(item => {
-      const id = String(item.product_set_id);
-      if (prices.has(id) || !source.items.some(s => s.product_set_id === id)) throw new Error('複製する商品が不正または重複しています');
+      const id = String(item && item.product_set_id);
+      if (prices.has(id) || !allowedIds.has(id)) throw new Error('複製する商品が不正または重複しています');
       prices.set(id, spPrice_(item.unit_price));
     });
     const form = { group_name: name, maker: String(params.maker || '').trim(), note: String(params.note || '').trim(),
@@ -3797,26 +3919,49 @@ function duplicateCustomerGroup(params) {
         item.product_no, item.product_set_name, prices.get(item.product_set_id), date, '', '', '', 'v1']),
       viewRows: form.copy_view_filters ? source.viewItems.map((item, i) => ['VC' + newId.slice(2) + '_' + i, newId,
         item.product_set_id, item.product_no, item.product_set_name, '']) : [] };
-    const encoded = JSON.stringify(pending);
-    if (Utilities.newBlob(encoded).getBytes().length > 8000) throw new Error('明細が多く複製の保存確認上限を超えています。保存していません');
     // 列契約を確認してから記録する。反映済み会員・価格・日時はコピーしない。
     const groups = getOrCreateSheet(SHEET_SP_GROUPS);
     const headers = groups.getRange(1, 7, 1, 3).getValues()[0];
     if (spHash_(headers) !== spHash_(['customer_codes', 'maker', 'applied_member_ids'])) throw new Error('グループ列の構成が一致しません');
+    if (pending.groupRows[0].some(value => typeof value === 'string' && value.length > 50000)) {
+      throw new Error('グループ名・メモなどの入力が長すぎます');
+    }
     if (source.items.length) spSnapshotSchema_(SHEET_SP_DETAILS, true);
-    props.setProperty(SP_COPY_PENDING_KEY_, encoded);
+    state = spCopyStartJournal_(props, pending);
+    if (params.copy_steps === true) return { ok: true, done: false, progress: spCopyProgress_(pending, 0) };
   }
-  // 保存途中で応答が途切れても同じIDの行を照合し、未保存行だけを追加する。
+  // 各回の読戻し後に進捗を記録する。応答が途切れても、同じ明細IDを再照合する。
+  const detailCount = pending.detailRows.length;
+  const total = detailCount + pending.viewRows.length;
+  const done = state.completedRows || 0;
+  if (state.journalCells && params.copy_steps === true && done < total) {
+    const inDetails = done < detailCount;
+    const rows = inDetails ? pending.detailRows : pending.viewRows;
+    const offset = inDetails ? done : done - detailCount;
+    const batch = rows.slice(offset, offset + SP_COPY_BATCH_ROWS_);
+    spCopyWriteRows_(inDetails ? SHEET_SP_DETAILS : SHEET_VF_DETAILS, batch);
+    state.completedRows = done + batch.length;
+    props.setProperty(SP_COPY_PENDING_KEY_, JSON.stringify(state));
+    return { ok: true, done: false, progress: spCopyProgress_(pending, state.completedRows) };
+  }
+  const verifyOnly = !!state.journalCells && params.copy_steps === true;
+  spCopyWriteRows_(SHEET_SP_DETAILS, pending.detailRows, verifyOnly);
+  spCopyWriteRows_(SHEET_VF_DETAILS, pending.viewRows, verifyOnly);
+  // 最後にグループ行を登録し、全明細が揃うまで画面に出さない。
   spCopyWriteRows_(SHEET_SP_GROUPS, pending.groupRows);
-  spCopyWriteRows_(SHEET_SP_DETAILS, pending.detailRows);
-  spCopyWriteRows_(SHEET_VF_DETAILS, pending.viewRows);
   props.deleteProperty(SP_COPY_PENDING_KEY_);
+  if (state.journalCells) {
+    try {
+      spCopyClearJournal_(spCopyJournalSheet_());
+      SpreadsheetApp.flush();
+    } catch (e) { Logger.log('複製作業シートの控え消去に失敗しました'); }
+  }
   let historyWarning = false;
   try {
     addHistory({ userName: params._userName, code: '', name: pending.form.group_name, type: '導入サロングループ複製',
       before: pending.sourceGroup.group_name, after: 'アプリ保存のみ / 特価' + pending.detailRows.length + '件 / 例外表示' + pending.viewRows.length + '件', result: '成功' });
   } catch (e) { historyWarning = true; }
-  return { ok: true, group_id: newId, savedCount: pending.detailRows.length, viewCount: pending.viewRows.length,
+  return { ok: true, done: true, group_id: newId, savedCount: pending.detailRows.length, viewCount: pending.viewRows.length,
     historyWarning: historyWarning, message: '複製したグループを保存しました。BCARTへの反映は価格設定から行ってください' };
 }
 
@@ -4892,6 +5037,7 @@ function migrateDataSpreadsheetUnlocked_() {
    SHEET_SP_INDIVIDUAL, SHEET_VF_DETAILS, SHEET_SP_DETAILS, SHEET_FEATURES,
    SHEET_DRAFT, SHEET_DRAFT_SETS, SHEET_STOCK_LOG, SHEET_STOCK_LOG_DETAIL,
    SHEET_SP_AUDIT_EXCLUDE].forEach(setupOrMigrateSheet_);
+  setupGroupCopyJournal_();
 }
 
 function setupOrMigrateSheet_(sheetName) {

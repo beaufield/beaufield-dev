@@ -185,7 +185,21 @@ body { font-family: 'Helvetica Neue', Arial, sans-serif; font-size: 14px; backgr
   border-top-color: #fff; border-radius: 50%; animation: spin 0.7s linear infinite;
 }
 #netBusy .net-busy-help { margin-top: 6px; font-size: 13px; font-weight: 400; color: #d1d5db; }
-body:has(#busyOverlay.open, #progressOverlay.open) #netBusy { display: none; }
+body:has(#busyOverlay.open, #progressOverlay.open, #groupCopyModal.copy-saving) #netBusy { display: none; }
+#groupCopyModal .modal { display:flex; flex-direction:column; width:620px; max-width:95vw; max-height:90vh; max-height:90dvh; padding:0; overflow:hidden; }
+.group-copy-body { padding:20px 24px 4px; overflow-y:auto; min-height:0; }
+.group-copy-footer { padding:12px 24px 16px; border-top:1px solid #e5e7eb; }
+.group-copy-progress { padding:10px 12px; margin-bottom:10px; border-radius:6px; background:#eff6ff; color:#1e3a5f; font-size:13px; }
+.group-copy-progress[data-state="error"] { background:#fef2f2; color:#991b1b; }
+.group-copy-progress[data-state="done"] { background:#ecfdf5; color:#065f46; }
+.group-copy-progress progress { display:block; width:100%; height:10px; margin:7px 0; accent-color:#2563eb; }
+.group-copy-progress progress[hidden] { display:none; }
+#groupCopyElapsed { margin-top:3px; }
+@media (max-width:520px) {
+  .group-copy-body, .group-copy-footer { padding-left:14px; padding-right:14px; }
+  .group-copy-footer .actions { flex-wrap:wrap; }
+}
+@media (prefers-reduced-motion:reduce) { .group-copy-progress progress:indeterminate { display:none; } }
 @media (prefers-reduced-motion: reduce) { #netBusy .net-spinner { animation: none; } }
 .btn.is-busy, button.is-busy {
   pointer-events: none; opacity: 0.65; position: relative;
@@ -975,8 +989,9 @@ body:has(#busyOverlay.open, #progressOverlay.open) #netBusy { display: none; }
 
 <!-- グループ内容を確認・変更して新しいグループとして保存する -->
 <div class="modal-overlay" id="groupCopyModal">
-  <div class="modal" style="width:620px;max-width:95vw;max-height:90vh;overflow-y:auto;">
-    <h3>導入サロングループを複製</h3>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="groupCopyTitle">
+    <div class="group-copy-body">
+    <h3 id="groupCopyTitle">導入サロングループを複製</h3>
     <p id="groupCopyInfo" style="font-size:13px;margin:10px 0;"></p>
     <div class="form-field" style="margin-bottom:10px;"><label>新しいグループ名 *</label><input id="groupCopyName" type="text"></div>
     <div class="form-field" style="margin-bottom:10px;"><label>メーカー</label><input id="groupCopyMaker" type="text" list="groupMakerList"></div>
@@ -998,9 +1013,17 @@ body:has(#busyOverlay.open, #progressOverlay.open) #netBusy { display: none; }
     <label style="display:flex;align-items:center;gap:6px;margin:12px 0;font-size:13px;"><input id="groupCopyViews" type="checkbox">例外表示の対象商品も引き継ぐ <span id="groupCopyViewCount"></span></label>
     <label style="display:flex;align-items:center;gap:6px;margin:12px 0;font-size:13px;"><input id="groupCopyUseView" type="checkbox">例外表示設定を使用する</label>
     <p style="font-size:12px;background:#eff6ff;padding:10px;border-radius:6px;">保存すると新しいグループができます。BCARTの価格・表示は変更されません。会員と価格を確認してから「価格設定」で反映してください。</p>
-    <div class="actions" style="margin-top:14px;">
-      <button class="btn btn-gray" id="groupCopyCancel" onclick="closeModal('groupCopyModal')">キャンセル</button>
-      <button class="btn btn-primary" id="groupCopySave" onclick="saveGroupCopyModal()" disabled>新しいグループとして保存</button>
+    </div>
+    <div class="group-copy-footer">
+      <div class="group-copy-progress" id="groupCopyProgress" hidden>
+        <div id="groupCopyStatus" role="status"></div>
+        <progress id="groupCopyMeter" aria-label="複製保存の確認済み明細"></progress>
+        <div id="groupCopyElapsed" aria-hidden="true"></div>
+      </div>
+      <div class="actions">
+        <button class="btn btn-gray" id="groupCopyCancel" onclick="closeModal('groupCopyModal')">キャンセル</button>
+        <button class="btn btn-primary" id="groupCopySave" onclick="saveGroupCopyModal()" disabled>新しいグループとして保存</button>
+      </div>
     </div>
   </div>
 </div>
@@ -1413,7 +1436,7 @@ body:has(#busyOverlay.open, #progressOverlay.open) #netBusy { display: none; }
 <script>
 // ===================== 設定 =====================
 const PORTAL_URL = 'https://beaufield.github.io/beaufield-dev/';
-const APP_VERSION = 'v2.25.0';
+const APP_VERSION = 'v2.25.1';
 // 画面で新しく選べる表示方法。保存済みの旧設定は勝手に変換しない。
 const JODAI_DISPLAY_TYPES = ['メーカー希望小売価格', '非表示', 'オープン'];
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbybKTVZGHChqJTUE11DS3WVzXtZcR0rusCfXIiLabtJ8HWwo1pmB18rTNbiE2w0cpRB/exec';
@@ -4676,7 +4699,9 @@ function openGroupCopyModal(groupId) {
   document.getElementById('groupCopyInfo').textContent = '複製元の設定を読み込み中…';
   const save = document.getElementById('groupCopySave');
   save.disabled = true; save.textContent = '新しいグループとして保存';
-  document.getElementById('groupCopyCancel').disabled = false;
+  const cancel = document.getElementById('groupCopyCancel');
+  cancel.disabled = false; cancel.textContent = 'キャンセル';
+  document.getElementById('groupCopyProgress').hidden = true;
   document.getElementById('groupCopyModal').classList.add('open');
   populateGroupMakerList();
   ensureSpFeaturesCache(populateGroupMakerList);
@@ -4684,7 +4709,8 @@ function openGroupCopyModal(groupId) {
     if (seq !== spGroupCopyOpenSeq || !document.getElementById('groupCopyModal').classList.contains('open')) return;
     if (!res.ok) { document.getElementById('groupCopyInfo').textContent = res.error || '読み込みに失敗しました'; return; }
     const source = res.source;
-    spGroupCopy = { source: source, requestId: res.copy_request_id || crypto.randomUUID(), resume: !!res.resume };
+    spGroupCopy = { source: source, requestId: res.copy_request_id || crypto.randomUUID(),
+      resume: !!res.resume, started: !!res.resume, progress: res.copy_progress || null };
     const form = res.resume || { group_name: source.group.group_name + '（複製）', maker: source.group.maker,
       note: source.group.note, member_ids: '', customer_codes: '', use_view_filter: source.group.use_view_filter,
       copy_view_filters: true, items: source.items };
@@ -4699,14 +4725,19 @@ function openGroupCopyModal(groupId) {
     document.getElementById('groupCopyUseView').checked = form.use_view_filter;
     document.getElementById('groupCopyViews').checked = form.copy_view_filters;
     document.getElementById('groupCopyViewCount').textContent = '（' + source.viewItems.length + '件）';
+    const prices = new Map(form.items.map(item => [String(item.product_set_id), item.unit_price]));
     document.getElementById('groupCopyItems').innerHTML = source.items.length ? source.items.map(item => {
-      const price = form.items.find(x => String(x.product_set_id) === String(item.product_set_id));
+      const price = prices.get(String(item.product_set_id));
       return '<tr><td>' + esc(item.product_no) + '<br>' + esc(item.product_set_name) + '</td><td>' +
-        '<input class="group-copy-price" type="number" min="0.01" step="any" data-set-id="' + esc(item.product_set_id) + '" value="' + esc(price.unit_price) + '" style="width:100%;min-width:80px;"></td></tr>';
+        '<input class="group-copy-price" type="number" min="0.01" step="any" data-set-id="' + esc(item.product_set_id) + '" value="' + esc(price) + '" style="width:100%;min-width:80px;"></td></tr>';
     }).join('') : '<tr><td colspan="2">特別価格の設定はありません。</td></tr>';
     setGroupCopyInputsDisabled(!!res.resume);
-    save.textContent = res.resume ? '前回の保存を完了する' : '新しいグループとして保存';
+    save.textContent = res.resume ? '前回の保存を再開' : '新しいグループとして保存';
     save.disabled = false;
+    if (res.resume) {
+      cancel.textContent = '閉じる';
+      showGroupCopyProgress('paused', form.group_name + 'の保存を再開できます。', spGroupCopy.progress);
+    }
   });
 }
 
@@ -4738,35 +4769,122 @@ function applyGroupCopyBulkPrice() {
   document.getElementById('groupCopyBulkInfo').textContent = inputs.length + '商品の入力を' + price.toLocaleString('ja-JP') + '円に設定しました。保存前に確認してください。';
 }
 
-function saveGroupCopyModal() {
-  if (!spGroupCopy || document.getElementById('groupCopySave').disabled) return;
-  const name = document.getElementById('groupCopyName').value.trim();
-  if (!name) { showToast('新しいグループ名は必須です', true); return; }
-  const items = Array.from(document.querySelectorAll('.group-copy-price')).map(input => ({ product_set_id: input.dataset.setId, unit_price: Number(input.value) }));
-  if (items.some(item => !Number.isFinite(item.unit_price) || item.unit_price <= 0)) { showToast('特別価格は0より大きい数値を入力してください', true); return; }
-  const request = { action: 'duplicateCustomerGroup', copy_request_id: spGroupCopy.requestId,
-    source_group_id: spGroupCopy.source.group.group_id, source_token: spGroupCopy.source.token, group_name: name,
-    maker: document.getElementById('groupCopyMaker').value.trim(), note: document.getElementById('groupCopyNote').value.trim(),
-    member_ids: document.getElementById('groupCopyMemberIds').value.trim(), customer_codes: document.getElementById('groupCopyCustomerCodes').value.trim(),
-    use_view_filter: document.getElementById('groupCopyUseView').checked, copy_view_filters: document.getElementById('groupCopyViews').checked, items: items };
+function showGroupCopyProgress(state, message, progress) {
+  const panel = document.getElementById('groupCopyProgress');
+  panel.hidden = false;
+  panel.dataset.state = state;
+  const meter = document.getElementById('groupCopyMeter');
+  meter.hidden = !progress && state !== 'saving';
+  if (progress && progress.totalRows > 0) {
+    meter.max = progress.totalRows;
+    meter.value = progress.savedRows;
+  } else {
+    meter.removeAttribute('value');
+    if (state !== 'saving') meter.hidden = true;
+  }
+  const count = progress && progress.totalRows > 0
+    ? ' 明細 ' + progress.savedRows.toLocaleString('ja-JP') + ' / ' + progress.totalRows.toLocaleString('ja-JP') + ' 件を確認済み。'
+    : '';
+  document.getElementById('groupCopyStatus').textContent = message + count;
+  document.getElementById('groupCopyElapsed').textContent = '';
+}
+
+function groupCopyDuration(ms) {
+  const seconds = Math.ceil(ms / 1000);
+  return seconds < 60 ? seconds + '秒' : Math.floor(seconds / 60) + '分' + (seconds % 60) + '秒';
+}
+
+async function saveGroupCopyModal() {
+  const copy = spGroupCopy;
   const save = document.getElementById('groupCopySave');
-  save.disabled = true; save.textContent = '保存中…';
-  setGroupCopyInputsDisabled(true); document.getElementById('groupCopyCancel').disabled = true;
-  gasPost(request, function(res) {
-    save.disabled = false; document.getElementById('groupCopyCancel').disabled = false;
-    if (!res.ok) {
-      // 応答不明でも確認IDを保持する。再試行で新しいグループを作らない。
-      spGroupCopy.resume = res.copyPending !== false;
-      setGroupCopyInputsDisabled(spGroupCopy.resume);
-      save.textContent = spGroupCopy.resume ? '同じ内容で保存を再試行' : '新しいグループとして保存';
-      document.getElementById('groupCopyInfo').textContent = '保存を完了できませんでした。' + (res.error || '') +
-        (spGroupCopy.resume ? ' 同じ内容で再試行できます。' : ' 内容を修正するか、複製画面を開き直してください。');
-      showToast(res.error || '保存に失敗しました', true); return;
+  if (!copy || save.disabled) return;
+  const name = document.getElementById('groupCopyName').value.trim();
+  const continuation = { action: 'duplicateCustomerGroup', copy_steps: true, copy_request_id: copy.requestId };
+  let request = continuation;
+  if (!copy.started) {
+    if (!name) { showToast('新しいグループ名は必須です', true); return; }
+    const items = Array.from(document.querySelectorAll('.group-copy-price')).map(input => ({ product_set_id: input.dataset.setId, unit_price: Number(input.value) }));
+    if (items.some(item => !Number.isFinite(item.unit_price) || item.unit_price <= 0)) { showToast('特別価格は0より大きい数値を入力してください', true); return; }
+    request = Object.assign({}, continuation, {
+      source_group_id: copy.source.group.group_id, source_token: copy.source.token, group_name: name,
+      maker: document.getElementById('groupCopyMaker').value.trim(), note: document.getElementById('groupCopyNote').value.trim(),
+      member_ids: document.getElementById('groupCopyMemberIds').value.trim(), customer_codes: document.getElementById('groupCopyCustomerCodes').value.trim(),
+      use_view_filter: document.getElementById('groupCopyUseView').checked, copy_view_filters: document.getElementById('groupCopyViews').checked, items: items
+    });
+  }
+
+  const modal = document.getElementById('groupCopyModal');
+  const cancel = document.getElementById('groupCopyCancel');
+  save.disabled = true;
+  save.textContent = '保存中…';
+  setGroupCopyInputsDisabled(true);
+  cancel.disabled = true;
+  modal.classList.add('copy-saving');
+  // 所要時間の目安は保存要求の実測値に基づく。初回は経過時間だけを表示する。
+  const startedAt = Date.now();
+  let stepStartedAt = startedAt, averageStepMs = 0;
+  function updateElapsed() {
+    const now = Date.now();
+    const inStep = now - stepStartedAt;
+    let estimate = '残り時間を計測中';
+    if (inStep >= Math.max(45000, averageStepMs * 2)) {
+      estimate = '応答を待っています';
+    } else if (averageStepMs && copy.progress) {
+      const remaining = averageStepMs * (copy.progress.remainingSteps || 1) - inStep;
+      estimate = remaining > 0 ? '残り約' + groupCopyDuration(remaining) : '次の結果を確認中';
     }
-    spGroupCopy = null; closeModal('groupCopyModal');
-    showToast((res.message || '複製しました。BCARTには反映していません。') + (res.historyWarning ? ' 更新履歴の記録だけ失敗しました。' : ''));
-    loadSpecialPriceData();
-  });
+    document.getElementById('groupCopyElapsed').textContent =
+      '経過 ' + groupCopyDuration(now - startedAt) + ' ・ ' + estimate + ' ・ この画面を開いてお待ちください';
+  }
+  showGroupCopyProgress('saving', name + (copy.started ? 'の保存を再開しています。' : 'の保存を準備しています。'), copy.progress);
+  updateElapsed();
+  const timer = setInterval(updateElapsed, 1000);
+  let result;
+  try {
+    while (modal.classList.contains('open')) {
+      stepStartedAt = Date.now();
+      result = await gasPostAsync(request);
+      if (!result.ok || result.done !== false) break;
+      const sample = Date.now() - stepStartedAt;
+      averageStepMs = averageStepMs ? (averageStepMs + sample) / 2 : Math.max(sample, 1);
+      copy.progress = result.progress;
+      copy.started = true;
+      const verifying = copy.progress.savedRows === copy.progress.totalRows;
+      showGroupCopyProgress('saving', name + (verifying ? 'の保存結果を最終確認しています。' : 'を保存しています。'), copy.progress);
+      request = Object.assign({}, continuation);
+      stepStartedAt = Date.now();
+      updateElapsed();
+    }
+  } catch (e) {
+    result = { ok: false, error: e.code || e.message, uncertain: true };
+  } finally {
+    clearInterval(timer);
+    modal.classList.remove('copy-saving');
+  }
+
+  if (!modal.classList.contains('open') || spGroupCopy !== copy) return;
+  cancel.disabled = false;
+  if (!result.ok) {
+    copy.resume = copy.started || result.copyPending !== false;
+    setGroupCopyInputsDisabled(copy.resume);
+    save.disabled = false;
+    save.textContent = copy.resume ? '同じ内容で保存を再試行' : '新しいグループとして保存';
+    cancel.textContent = copy.resume ? '閉じる' : 'キャンセル';
+    const error = result.error === 'RESULT_UNKNOWN' ? '通信が途切れ、今回の保存結果を確認できませんでした。' : (result.error || '保存できませんでした。');
+    const next = copy.resume
+      ? ' 同じ内容で再試行できます。閉じた場合は、複製元の「複製」から再開できます。'
+      : ' 入力を確認するか、複製画面を開き直してください。';
+    showGroupCopyProgress('error', error + next, copy.progress);
+    return;
+  }
+  spGroupCopy = null;
+  cancel.textContent = '閉じる';
+  save.textContent = '保存済み';
+  const total = (result.savedCount || 0) + (result.viewCount || 0);
+  const details = total ? ' 特別価格 ' + result.savedCount + '件、例外表示 ' + result.viewCount + '件。' : '';
+  showGroupCopyProgress('done', '「' + name + '」を保存しました。' + details + ' Bカートへの反映は「価格設定」から行えます。' +
+    (result.historyWarning ? ' 更新履歴の記録に失敗しました。' : ''), null);
+  loadSpecialPriceData();
 }
 
 // グループ CRUD
