@@ -10,7 +10,7 @@
 
 // スクリプトプロパティから機密値を取得（コードへの直書き禁止）
 const _PROPS        = PropertiesService.getScriptProperties();
-const VERSION       = 'v1.15.0';
+const VERSION       = 'v1.16.0';
 // ポータル画面（GitHub Pages）のURL。旧HTML向けの更新案内タイルのリンク先に使う。
 const PORTAL_URL    = 'https://beaufield.github.io/beaufield-dev/';
 const AUTH_SHEET_ID = _PROPS.getProperty('AUTH_SHEET_ID');
@@ -343,17 +343,36 @@ function doPost(e) {
 // ============================================================
 // ユーザー一覧取得（ログイン画面のグリッド表示用）
 // ============================================================
+// ⚠️ この関数はログイン前（認証なし）で誰でも呼べる。公開されている画面のソースから
+//    GASのURLが読めるため、ここで返す値は「社外の第三者に見られても困らないもの」に限る。
+//    2026-12-10: 漢字の氏名（B列 name）を返すのをやめ、users シートの見出し
+//    「display_name」列（ひらがなの表示名）を返すように変更した（v1.16.0）。
+//    表示名が空欄・列が無い場合も氏名は返さず、user_id を代わりに表示する（安全側に倒す）。
+//    応答のキー名は旧画面との互換のため `name` のまま（中身が表示名になる）。
+//    ログイン成功後の応答（login）では、従来どおり本人の氏名を返す。
+const DISPLAY_NAME_HEADER = 'display_name';
+
 function getUsers() {
   const ss   = SpreadsheetApp.openById(AUTH_SHEET_ID);
   const rows = ss.getSheetByName('users').getDataRange().getValues();
   const users = [];
 
+  // 見出し行から display_name 列の位置を探す（列の追加・並び替えに強くするため、位置は固定しない）
+  const header = rows.length ? rows[0] : [];
+  let displayCol = -1;
+  for (let c = 0; c < header.length; c++) {
+    if (String(header[c]).trim().toLowerCase() === DISPLAY_NAME_HEADER) { displayCol = c; break; }
+  }
+
   for (let i = 1; i < rows.length; i++) {
     const row = rows[i];
     if (row[3] === true || row[3] === 'TRUE') {
+      const userId      = String(row[0]);
+      const displayName = displayCol >= 0 ? String(row[displayCol] == null ? '' : row[displayCol]).trim() : '';
       users.push({
-        user_id:  String(row[0]),
-        name:     String(row[1])
+        user_id:  userId,
+        // 表示名が無い人は氏名を出さず user_id を出す（漢字の氏名はここでは絶対に返さない）
+        name:     displayName || userId
       });
     }
   }
