@@ -3,6 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<!-- 検索エンジンに載せない（社内専用画面） -->
+<meta name="robots" content="noindex, nofollow">
 <title>権限管理</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -287,7 +289,7 @@
 <script>
   const GAS_URL     = 'https://script.google.com/macros/s/AKfycbwqJC73zLlmofD0uflPEjnYqFjzw8XopAzfRp5SbsdV36ckiQAyziBTmNl5vg2f6x5m/exec';
   const PORTAL_URL = 'https://beaufield.github.io/beaufield-dev/';
-  const APP_VERSION = 'v1.2.2';
+  const APP_VERSION = 'v1.2.3';
   const SESSION_KEY = 'bf_session';
   let session = null, matrix = null, dirty = Object.create(null), saving = false;
   let orderMode = false, draftOrder = [], pendingRequest = null, loading = false, reconciling = false;

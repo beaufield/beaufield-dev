@@ -3,6 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<!-- 検索エンジンに載せない（社内専用画面） -->
+<meta name="robots" content="noindex, nofollow">
 <title>プロジェクトダッシュボード</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -395,7 +397,7 @@
   // ============================================================
   const GAS_URL      = 'https://script.google.com/macros/s/AKfycbzkuWEqpJLhERoYlosHIeazlVjl3ipIq8u3x0rp4tCU7BaqPuYt4kP78Ha5Vu4ayNWDCg/exec';
   const PORTAL_URL   = 'https://beaufield.github.io/beaufield-dev/';
-  const APP_VERSION  = '1.16.0';
+  const APP_VERSION  = '1.16.1';
   // 手元の確認用: localhost で ?mock=1 のときだけ data/dashboard_data.json を見る（公開URLでは常に false）
   const USE_MOCK     = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) && new URLSearchParams(location.search).has('mock');
 

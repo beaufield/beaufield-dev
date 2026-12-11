@@ -3,6 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <!-- 検索エンジンに載せない（社内専用画面） -->
+  <meta name="robots" content="noindex, nofollow">
   <title>経費事前申請</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -352,7 +354,7 @@
 <script>
   const GAS_URL    = 'https://script.google.com/macros/s/AKfycbyi1oZ3MLdVflBnjkwzwTC9edeRRQM3TTqcw5zkMzpDZp9e5F1TwMH9ApyK_iuJDC1DDQ/exec';
   const PORTAL_URL = 'https://beaufield.github.io/beaufield-dev/';
-  const APP_VERSION = 'v1.7.1';
+  const APP_VERSION = 'v1.7.2';
   document.getElementById('header-version').textContent = APP_VERSION;
   document.getElementById('footer-version').textContent = '経費事前申請 ' + APP_VERSION + ' | Beaufield';
 

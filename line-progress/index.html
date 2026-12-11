@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- 検索エンジンに載せない（社内専用画面） -->
+<meta name="robots" content="noindex, nofollow">
 <title>友だち登録進捗ダッシュボード | ビューフィールド公式LINE</title>
 <link rel="icon" href="../portal/app_portal.png" type="image/png">
 <style>
@@ -701,7 +703,7 @@ footer {
 // SESSION_INVALID しか返らないためここに書く分には問題ない。
 const GAS_URL     = 'https://script.google.com/macros/s/AKfycbxJiASlhlwa8pVPpVOTRz18wN8IRru6xg7xD5Q9ysggP_LvwzXKCucHumEYA6O148BK/exec';
 const PORTAL_URL  = 'https://beaufield.github.io/beaufield-dev/';
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.4.1';
 // Phase 3で実データ接続に切替済み（2026-08-11）。ローカルでモックに戻したいときだけ true にする。
 const USE_MOCK    = false;
 // 🆕 営業担当タグの色分け（GAS側 SALES_REP_TAGS の順に割り当て。「未設定」は常にグレー固定）

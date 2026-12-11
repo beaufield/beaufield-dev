@@ -3,6 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <!-- 検索エンジンに載せない（社内専用画面） -->
+  <meta name="robots" content="noindex, nofollow">
   <title>Beaufield 予約管理</title>
   <style>
     :root {
@@ -816,7 +818,7 @@
 <script src="yoyaku-config.js"></script>
 <script src="yoyaku-client.js"></script>
 <script>
-const APP_VERSION = 'v3.0.5';
+const APP_VERSION = 'v3.0.6';
 document.getElementById('headerVersion').textContent = APP_VERSION;
 // ============================================================
 // 設定（デプロイ後に GAS_URL を変更すること）

@@ -3,6 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<!-- 検索エンジンに載せない（社内専用画面） -->
+<meta name="robots" content="noindex, nofollow">
 <title>シリアルNo管理アプリ</title>
 <style>
 /* ============================================================
@@ -793,7 +795,7 @@ select:focus { border-color: #2a6acc; }
 const GAS_URL = window.SERIAL_TEST_CONFIG.issuer;
 const PORTAL_URL = 'https://beaufield.github.io/beaufield-dev/';
 const SESSION_KEY = 'bf_session';
-const APP_VERSION = 'v3.2.2-test';
+const APP_VERSION = 'v3.2.3-test';
 document.getElementById('versionBar').textContent = 'HTML ' + APP_VERSION;
 document.getElementById('versionLabel').textContent = 'HTML ' + APP_VERSION;
 
