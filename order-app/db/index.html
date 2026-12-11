@@ -1375,6 +1375,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
   <div class="modal">
     <div class="modal-title" id="qty-title">数量を選択</div>
     <div class="modal-sub" id="qty-sub"></div>
+    <div id="qty-deferral"></div>
 
     <!-- 在庫数・適正在庫・推奨発注数（横1行）＋直近注文（別行） -->
     <div class="qty-info-row" id="qty-info-row">
@@ -1586,7 +1587,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.104.1-db';
+const APP_VERSION    = 'v1.105.0-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -4143,6 +4144,7 @@ function buildUnitOptions(defaultUnit) {
 
 function openQtyModal(product, isHandwritten) {
   pendingProduct = { ...product, isHandwritten };
+  showQtyDeferral(pendingProduct);
   document.getElementById('qty-title').textContent = isHandwritten ? '手書き商品を追加' : product.name;
 
   const priceStr = (!isHandwritten && product.purchasePrice > 0)
@@ -8297,6 +8299,7 @@ function renderPropItem(p, code, delayedByCode, orderedByCode) {
         <button class="prop-eol-btn" ${orderAction('markEol', p.code, p.name)}>🔚 終売</button>
       </div>
     </div>
+    ${deferralControl(p.code,p.supplierCode)}
     ${stockNeg ? `<div class="prop-pending-warn">⚠️ 在庫マイナス（${p.stock}）：欠品・バックオーダー中の可能性</div>` : ''}
     <div class="prop-item-stats">
       <span>在庫 <b style="${stockNeg ? 'color:var(--danger)' : ''}">${p.stock}</b> ${onOrder}→ ${propRopLabel(p)}推奨 <b>${p.recommended ?? '—'}</b></span>
@@ -8424,6 +8427,78 @@ function renderProposalUrgent() {
     </div>`;
 }
 
+// 見送りは通常の除外・終売とは別に、試行対象の商品だけに保存する。
+const deferralReasons = Object.freeze({
+  '': '見送りなし', inventory: '実在庫を確認', target: '常備数を見直す',
+  lot: '発注ロットが大きい', arranged: '別経路で手配済み', later: '次の仕入先発注で確認'
+});
+let deferralItems = null;
+function acceptDeferrals(result) {
+  if (!result?.success || !Array.isArray(result.items) || result.items.length !== 15)
+    throw new Error('見送り理由を取得できません。通信を確認して再読み込みしてください。');
+  const items = new Map();
+  for (const item of result.items) {
+    if (!/^\d{6}$/.test(item.code) || items.has(item.code) || !Object.hasOwn(deferralReasons,item.reason) ||
+        !Number.isInteger(item.revision) || item.revision < 0) throw new Error('見送りデータを確認してください。');
+    const cached = deferralItems?.get(item.code);
+    items.set(item.code,cached && cached.revision > item.revision ? cached : item);
+  }
+  deferralItems = items;
+  return items;
+}
+async function readDeferrals() {
+  return acceptDeferrals(await dbRpc('get_proposal_deferrals',{}));
+}
+function itemDeferral(code,supplier) {
+  const item = deferralItems?.get(lotCode(code));
+  return item && aiOrderSupplierSame(item.supplier,supplier) ? item : null;
+}
+function deferralControl(code,supplier) {
+  const item = itemDeferral(code,supplier);
+  if (!item) return '';
+  const options = Object.entries(deferralReasons).map(([key,label]) =>
+    `<option value="${key}" ${key===item.reason?'selected':''}>${label}</option>`).join('');
+  const reminder = item.reason ? `AI提案を保留中・${escHtml(item.reviewOn)}${item.reviewOn<=_dbJstToday()?' 再確認してください':' 再確認'}（解除まで有効）` : '';
+  return `<div class="prop-item-stats" style="margin:8px 0"><label>見送り理由
+    <select aria-label="見送り理由" data-deferral-code="${escAttr(item.code)}" data-revision="${item.revision}"
+      onchange="saveDeferral(this)">${options}</select></label> ${reminder}</div>`;
+}
+async function showQtyDeferral(product,refresh=true) {
+  const area = document.getElementById('qty-deferral');
+  area.replaceChildren();
+  if (product.isHandwritten) return;
+  try {
+    if (!deferralItems || (refresh && itemDeferral(product.code,product.supplierCD))) await readDeferrals();
+    if (pendingProduct===product) area.innerHTML = deferralControl(product.code,product.supplierCD);
+  } catch {
+    if (pendingProduct===product) area.textContent='見送り理由を取得できません。商品を開き直してください。';
+  }
+}
+async function saveDeferral(select) {
+  const item = deferralItems?.get(select.dataset.deferralCode);
+  if (!item) return;
+  select.disabled = true;
+  try {
+    const result = await dbRpc('save_proposal_deferral',{code:item.code,supplier:item.supplier,
+      reason:select.value,revision:Number(select.dataset.revision)},{write:true});
+    if (!result?.success) throw new Error(result?.error==='DEFERRAL_CHANGED' ?
+      '別の端末で見送り理由が更新されました。現在の選択を確認してください。' : '見送り理由の保存結果を確認できません。');
+    acceptDeferrals(result);
+    showToast(select.value?'見送り理由を保存しました':'見送りを解除しました','success');
+  } catch (error) {
+    showToast(error.message,'error');
+    try {await readDeferrals();} catch {select.value=item.reason;}
+  } finally {
+    select.disabled=false;
+    const current=itemDeferral(item.code,item.supplier);
+    if (proposalsLoaded) {
+      if (current?.reason) proposalsData.proposals.filter(p=>lotCode(p.code)===item.code)
+        .forEach(p=>propUncheckedItems.add(p.supplierCode+'|'+p.code));
+      renderProposalList();
+    }
+    if (pendingProduct) await showQtyDeferral(pendingProduct,false);
+  }
+}
 async function loadProposals(force = false) {
   if (proposalsLoading) return false;
   if (proposalsLoaded && !force) { renderProposalList(); return true; }
@@ -8433,7 +8508,8 @@ async function loadProposals(force = false) {
     wrap.innerHTML = '<div class="empty-state"><div class="spinner"></div><div style="margin-top:8px">読み込み中...</div></div>';
   }
   try {
-    const res = await gasGet({ action: 'getOrderProposals' });
+    const [res, decisions] = await Promise.all([gasGet({ action: 'getOrderProposals' }),
+      readDeferrals().catch(()=>null)]);
     if (res.success) {
       propUncheckedItems = new Set(); // サーバーから再取得した時だけチェック状態をリセット
       propMgQty = {};  // 組み直し結果も同様にリセット（古い提案データに基づく配分を持ち越さない）
@@ -8443,9 +8519,10 @@ async function loadProposals(force = false) {
       // ここで propUncheckedItems に入れておけば、以後のチェック操作・再描画は
       // 通常の商品とまったく同じ仕組み（propUncheckedItems）で状態が保たれる
       (res.proposals || []).forEach(p => {
-        if (p.refOnly) propUncheckedItems.add(p.supplierCode + '|' + p.code);
+        if (p.refOnly || itemDeferral(p.code,p.supplierCode)?.reason) propUncheckedItems.add(p.supplierCode + '|' + p.code);
       });
       proposalsData = {
+        deferralsLoaded: !!decisions,
         proposals:  (res.proposals || []).map(p => ProposalAdjust.isNei(p) ? _dbApplyLot(p,6) : SatoOxOrderForm.target(p) ? _dbApplyLot(p,12) : p),
         analyzedAt: res.analyzedAt || '',
         analysisInputAt: res.analysisInputAt || '',
@@ -8485,6 +8562,7 @@ async function loadProposals(force = false) {
       propMgQty = {};
       document.getElementById('prop-analyzed-at').textContent =
         proposalsData.analyzedAt ? '分析日時: ' + proposalsData.analyzedAt : '分析結果がまだありません';
+      if (!decisions) document.getElementById('prop-analyzed-at').textContent += ' ／ 見送り理由を取得できません。提案を更新してください。';
       renderProposalKpi();
       renderProposalFilter();
       renderProposalList();
@@ -10447,6 +10525,7 @@ async function aiOrderConsultLive() {
     const analysisId=proposalsData.analysisId,inputAt=proposalsData.analysisInputAt;
     const analyzedMs=_analyzedAtMs();
     if(analyzedMs===null || Date.now()-analyzedMs>36*3600000) throw new Error('朝の分析が36時間以上前です。分析を更新してから相談してください。');
+    if (!proposalsData.deferralsLoaded) throw new Error('見送り理由を確認できません。提案を更新してください。');
     const result=await gasGet({action:'getAiOrderMetrics',supplierCode,analysisId});
     if(!result?.success || result.analysisId!==analysisId || proposalsData.analysisId!==analysisId ||
        document.getElementById('ai-order-supplier').value!==supplierCode || proposalsData.analysisInputAt!==inputAt) throw new Error('分析又は発注先が変わりました。開き直してください。');
@@ -10471,7 +10550,7 @@ async function aiOrderConsultLive() {
       products.push({code:row.code,supplierCD:supplierCode,discontinued:String(master.discontinued||'')});
       return {code:String(row.code),name:String(row.name),supplierCode,stock:Number(row.stock),onOrder:Number(row.onOrder),
         recentDemandMonthly:Number(row.recentDemandMonthly),recommended:Number(row.recommended),lot:lot*itemUnit/gcd(lot,itemUnit),unitCost:cost,
-        excluded:!!row.excluded,eolFlagged:!!row.eolFlagged || master.discontinued==='廃番',groupId:gid,
+        excluded:!!row.excluded || !!itemDeferral(row.code,supplierCode)?.reason,eolFlagged:!!row.eolFlagged || master.discontinued==='廃番',groupId:gid,
         minimumOrderEligible:minOrderCountsFor(supplierCode,row.code,row.name,gid)};
     });
     const unreflected=buildOrderedByCode({unreflectedOnly:true});
@@ -10494,6 +10573,7 @@ async function aiOrderReadLiveSnapshot(supplierCode) {
     const analysisId=proposalsData.analysisId,inputAt=proposalsData.analysisInputAt;
     const analyzedMs=_analyzedAtMs();
     if(analyzedMs===null || Date.now()-analyzedMs>36*3600000) throw new Error('朝の分析が36時間以上前です。分析を更新してから相談してください。');
+    if (!proposalsData.deferralsLoaded) throw new Error('見送り理由を確認できません。提案を更新してください。');
     const result=await gasGet({action:'getAiOrderMetrics',supplierCode,analysisId});
     if(!result?.success || result.analysisId!==analysisId || proposalsData.analysisId!==analysisId ||
        document.getElementById('ai-order-supplier').value!==supplierCode || proposalsData.analysisInputAt!==inputAt) throw new Error('分析又は発注先が変わりました。開き直してください。');
@@ -10518,7 +10598,7 @@ async function aiOrderReadLiveSnapshot(supplierCode) {
       products.push({code:row.code,supplierCD:supplierCode,discontinued:String(master.discontinued||'')});
       return {code:String(row.code),name:String(row.name),supplierCode,stock:Number(row.stock),onOrder:Number(row.onOrder),
         recentDemandMonthly:Number(row.recentDemandMonthly),recommended:Number(row.recommended),lot:lot*itemUnit/gcd(lot,itemUnit),unitCost:cost,
-        excluded:!!row.excluded,eolFlagged:!!row.eolFlagged || master.discontinued==='廃番',groupId:gid,
+        excluded:!!row.excluded || !!itemDeferral(row.code,supplierCode)?.reason,eolFlagged:!!row.eolFlagged || master.discontinued==='廃番',groupId:gid,
         minimumOrderEligible:minOrderCountsFor(supplierCode,row.code,row.name,gid)};
     });
     const unreflected=buildOrderedByCode({unreflectedOnly:true});
@@ -10632,6 +10712,7 @@ async function aiMobileApplyCandidate() {
       throw new Error('発注先のルールが変わりました。新しい相談を作ってください。');
     for(const row of rows) {
       const current=fresh.metrics.find(r=>r.code===row.code),old=candidate.snapshot.metrics.find(r=>r.code===row.code);
+      if(itemDeferral(row.code,fresh.supplier.code)?.reason) throw new Error('見送り中の商品があります。新しい相談を作ってください。');
       const master=productMaster.find(r=>r.code===row.code&&String(r.supplierCD)===String(fresh.supplier.code));
       if(!current||!old||!master||!master.jan||master.discontinued==='廃番'||current.excluded||current.eolFlagged||
          current.lot!==row.lot||current.unitCost!==row.unitCost||current.stock!==old.stock||current.onOrder!==old.onOrder||fresh.blockedCodes.includes(row.code))
@@ -10666,6 +10747,9 @@ async function aiMobileAsk(followup) {
     const snapshot=await aiOrderReadLiveSnapshot(aiMobile.supplier.code);
     if(epoch!==aiMobile.epoch) return;
     if(followup && aiMobile.analysisId!==snapshot.analysisId) throw new Error(aiMobileError('ANALYSIS_CHANGED'));
+    const decisions=snapshot.metrics.filter(r=>itemDeferral(r.code,snapshot.supplier.code)?.reason)
+      .map(r=>r.name+'（'+deferralReasons[itemDeferral(r.code,snapshot.supplier.code).reason]+'）');
+    const decisionNote=decisions.length?'見送り中のため候補から除外：'+decisions.join('、'):'';
     aiMobile.jobId=request.requestId;aiMobileStatus('AIが条件を確認し、候補を計算しています…');
     let queued;
     try {queued=await dbRpc('enqueue_ai_order_consult',{request,conversation:history,snapshot},{write:true});}
@@ -10684,10 +10768,11 @@ async function aiMobileAsk(followup) {
     if(epoch!==aiMobile.epoch) return;
     if(!value) throw new Error('回答を確認する時間が過ぎました。同じ依頼は自動再送していません。閉じてからPCの状態を確認してください。');
     if(proposalsData.analysisId!==snapshot.analysisId || document.getElementById('ai-order-supplier').value!==snapshot.supplier.code) throw new Error(aiMobileError('ANALYSIS_CHANGED'));
-    if(value.status==='proposed') aiMobileVerifyDraft(value);
+    if(value.status==='proposed' && aiMobileVerifyDraft(value).some(row=>snapshot.metrics.find(r=>r.code===row.code)?.excluded))
+      throw new Error('見送り・除外中の商品が候補に含まれています。相談をやり直してください。');
     const summary=value.status==='proposed'?aiMobileVerifyDraft(value).length+'品目・'+value.draft.rows.reduce((n,r)=>n+r.qty,0)+'点 / 税抜 '+Number(value.draft.totalAmount).toLocaleString('ja-JP')+'円':'';
     const answer=value.status==='proposed'?summary+'の候補ができました。「候補をまとめてカートに入れる」で、商品と数量を一括で追加して確認画面へ進めます。':value.message;
-    aiMobile.history=[...history,{role:'assistant',text:[answer,...value.questions].join('\n')}];aiMobile.analysisId=snapshot.analysisId;aiMobile.jobId=null;
+    aiMobile.history=[...history,{role:'assistant',text:[answer,...value.questions,decisionNote].filter(Boolean).join('\n')}];aiMobile.analysisId=snapshot.analysisId;aiMobile.jobId=null;
     aiMobileRenderConversation();aiMobileEl('answer').value='';aiMobileEl('followup').hidden=value.status!=='proposed' && !value.questions.length;
     aiMobileEl('basis').textContent=snapshot.supplier.name+' / 在庫の基準 '+snapshot.analysisInputAt;
     if(value.status==='proposed') {
@@ -10839,6 +10924,7 @@ async function aiOrderBuildDraft() {
   aiOrderSetMessage('分析データから候補を計算しています…');
   try {
     const loaded = await loadProposals(false);
+    await readDeferrals();
     if (!loaded || !proposalsData.analysisId || !proposalsData.analyzedAt)
       throw new Error('分析データを取得できません。提案を更新してください。');
     if (!productMaster.length) throw new Error('商品マスターを読み込めません。商品を再取得してください。');
@@ -10872,7 +10958,7 @@ async function aiOrderBuildDraft() {
         const matches = (res.rows || []).filter(r => {
           const name = aiOrderNorm(r.name);
           return name.includes(aiOrderNorm(series)) && name.includes(input.size) &&
-            !r.excluded && !r.eolFlagged;
+            !r.excluded && !r.eolFlagged && !itemDeferral(r.code,supplierCode)?.reason;
         });
         if (!matches.length) throw new Error(input.size + 'サイズの商品を特定できません。系列名とサイズを確認してください。');
         if (matches.some(r => r.groupId))
@@ -10900,7 +10986,7 @@ async function aiOrderBuildDraft() {
       const source = (proposalsData.proposals || []).filter(p =>
         aiOrderSupplierSame(p.supplierCode, supplierCode) && !p.refOnly && Number(p.proposedQty) > 0 &&
         (!target || aiOrderNorm(p.name).includes(target) || aiOrderNorm(p.code).includes(target)));
-      const eligible = source.filter(p => !p.groupId && !ordered[p.code] &&
+      const eligible = source.filter(p => !itemDeferral(p.code,supplierCode)?.reason && !p.groupId && !ordered[p.code] &&
         !(proposalsData.pendingOrders || []).some(x => x.code === p.code && x.isDelayed));
       if (!eligible.length) throw new Error('追加できる通常提案がありません。系列単位の商品は従来の系列カードで確認してください。');
       if (eligible.length < source.length)
@@ -11015,6 +11101,8 @@ async function aiOrderApply(mode) {
     if (!fresh || proposalsData.analysisId !== draft.analysisId)
       throw new Error('分析データが更新されました。候補を計算し直してください。');
     const ordered = buildOrderedByCode({ unreflectedOnly: true });
+    if (!proposalsData.deferralsLoaded || draft.rows.some(r => itemDeferral(r.code,draft.supplierCode)?.reason))
+      throw new Error('見送り理由を確認して候補を計算し直してください。');
     if (draft.rows.some(r => ordered[r.code] || (proposalsData.pendingOrders || []).some(x => x.code === r.code && x.isDelayed)))
       throw new Error('候補の商品に新しい未入荷発注があります。履歴を確認して候補を計算し直してください。');
     if (draft.mode === 'extra' && draft.rows.some(r => {
@@ -11881,7 +11969,7 @@ async function propAdjustmentInputs(supplierCode) {
   return {live,supplier,products};
 }
 async function propAdjustmentSnapshot(supplierCode) {
-  const {live,supplier,products}=await propAdjustmentInputs(supplierCode);
+  const [{live,supplier,products}]=await Promise.all([propAdjustmentInputs(supplierCode),readDeferrals()]);
   const analysisId=live.analysisId;
   const stamp=propAdjustmentTime(live.analysisInputAt||live.analyzedAt);
   if(!analysisId || analysisId!==proposalsData.analysisId || live.analysisInputAt!==proposalsData.analysisInputAt)
@@ -11917,7 +12005,7 @@ async function propAdjustmentSnapshot(supplierCode) {
     const excludes=propAdjustmentExcludes(supplier.minOrderExcludes);
     return {code:c,name:String(row.name),supplierCode,stock,onOrder,recommended:row.recommended,
       recentDemandMonthly:row.recentDemandMonthly,unitCost:master.purchasePrice,lot:lot*itemUnit/gcd(lot,itemUnit),groupId:gid,
-      excluded:!!row.excluded||hidden.has(c),eolFlagged:!!row.eolFlagged||master.discontinued==='廃番',
+      excluded:!!row.excluded||hidden.has(c)||!!itemDeferral(c,supplierCode)?.reason,eolFlagged:!!row.eolFlagged||master.discontinued==='廃番',
       minimumOrderEligible:Number(supplier.minOrderAmount)>0&&!gid&&!excludes.some(k=>k&&ProposalAdjust.norm(row.name).includes(ProposalAdjust.norm(k)))};
   });
   // 分析にない商品もマスターから探せる。入数を推測せず、手動の最低発注数がある商品だけ追加可。
