@@ -1,5 +1,5 @@
 /**
- * 営業別 回収率アプリ（collection-rate）— バックエンドAPI v1.2（回収遅延を追加）
+ * 営業別 回収率アプリ（collection-rate）— バックエンドAPI
  *
  * 構成: GitHub Pages（index.html）+ この GAS WebApp + Googleシート（DB）
  * 仕様: collection-rate/仕様書_v1.1.md・仕様書_v1.2_回収遅延.md・実装計画_v1.1.md・実装計画_v1.2_回収遅延.md
@@ -26,7 +26,7 @@
  *   STATE           … 確定ポインタ（このコードだけが書く）
  */
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const APP_NAME = 'collection-rate';
 const CACHE_TTL_SESSION = 60;           // 権限変更・ログアウトを最大1分で反映
 const CACHE_TTL_DATA = 300;             // 集計結果。キーに版と確定日時を入れるので古い値は出ない
@@ -1089,6 +1089,23 @@ function importStatus_(p) {
       c.consistent = c.committed && c.actualRows === c.recordRows && c.actualDigest === c.recordDigest && c.actualFull === c.recordFull;
       return c;
     });
+    if (p.includeCollectionRates === true) {
+      // 確定台帳と照合した締め分を、ポータルと同じ除外設定・営業区分で集計する。
+      const verified = checks.filter(function (c) { return c.consistent; });
+      const verifiedRows = verified.flatMap(function (c) { return byKey[c.month + '|' + c.close]; });
+      const agg = buildData_(verifiedRows, st.state);
+      const formatRate = function (rate) { return rate === null ? null : (rate * 100).toFixed(1) + '%'; };
+      verified.forEach(function (c) {
+        const view = agg.byMonth[c.month].views[c.close];
+        c.collectionRates = {
+          importedAt: st.state.imports[c.month + '|' + c.close].importedAt,
+          company: formatRate(view.company.rate),
+          reps: view.reps.filter(function (r) { return r.sales; }).map(function (r) {
+            return { name: r.rep, rate: formatRate(r.rate) };
+          })
+        };
+      });
+    }
     // 回収遅延（登録された基準日。新しい順。未取り込みなら [] と {}）
     const delays = st.state.delays || {};
     const delayDates = Object.keys(delays).sort().reverse();
