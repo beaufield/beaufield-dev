@@ -21,11 +21,11 @@
 </main><script>
 "use strict";
 // 既存マスター管理の認証は、同じ配信元の既存クライアントが処理する。
-const APP_VERSION = "v0.1.0";
+const APP_VERSION = "v0.1.1";
 const LOCAL = "http://127.0.0.1:8922";
 const CHANNEL = "shortage-page-v1";
 const DEADLINE = Date.parse("2026-12-16T00:00:00+09:00");
-const PUBLIC_VERIFY = "BMRjJyT_WXEQG8kJ3LA7gmFvgyQd9xx_S6SFrpN7vYo";
+const PUBLIC_VERIFY = "mnHJBDsXb_3i-2ZI0dIlb7xCFXtwFnGBlmmZn545Z-A";
 const byId = id => document.getElementById(id);
 const status = text => { byId("message").textContent=text; };
 const active = () => { if (Date.now()>=DEADLINE || window.top!==window.self) throw Error("この試験ページは利用できません。"); };
