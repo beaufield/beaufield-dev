@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow,noarchive"><meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self'; base-uri 'none'; form-action 'none'">
+<title>発注アプリ｜欠品受付の社内試験</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f0f5f6;color:#162f3b;font:16px/1.65 system-ui,sans-serif}main{max-width:660px;margin:auto;padding:28px 18px}section{background:white;border:1px solid #c8d7dc;padding:20px;border-radius:12px;margin:14px 0}h1{font-size:1.55rem;margin:0}h2{font-size:1.15rem;margin:0 0 8px}label{display:block;margin:10px 0}input,button,select{font:inherit;padding:7px 12px;border-radius:6px;border:1px solid #8ca5ae}button{cursor:pointer;color:#fff;background:#145667;border:0;margin:4px 4px 4px 0}button:active{background:#093c49}button:disabled{opacity:.55;cursor:default}:focus-visible{outline:3px solid #ed911b}output{white-space:pre-line;display:block}small{color:#526872}fieldset{border:0;padding:0;margin:0}p{margin:8px 0}[hidden]{display:none!important}
+</style>
+</head>
+<body><main><h1>発注アプリ｜欠品受付の社内試験</h1>
+<small id="version"></small>
+<section><h2>試験用発注アプリに接続</h2><p>この端末で試験用の仕入担当としてログインしてください。</p><button id="connect">試験用ログインを開く</button></section>
+<section id="detail" hidden><h2 id="product"></h2><p id="current"></p><fieldset id="fields">
+<label>仕入先への確認結果 <select id="answer"><option value="">選択してください</option><option value="stop">供給できない・受付停止</option><option value="resume">供給できる・受付再開</option></select></label>
+<div id="dates" hidden><label>出荷予定月 <input type="month" id="month"></label><label>時期 <select id="period"><option value="">未定</option><option>上旬</option><option>中旬</option><option>下旬</option></select></label>
+<label>次回回答日 <input type="date" id="replyOn"></label><small>未定なら3営業日後に再確認します。</small></div>
+<button id="save">回答を保存してBモールに反映</button><button id="refresh">保存済みの状態を照会</button><button id="retry" hidden>保存済みの回答を再反映</button></fieldset></section>
+<section><h2>確認結果</h2><output id="message" aria-live="polite">試験用ログインを待っています。</output></section>
+</main><script>
+"use strict";
+// 既存マスター管理の認証は、同じ配信元の既存クライアントが処理する。
+const APP_VERSION = "v0.1.0";
+const LOCAL = "http://127.0.0.1:8922";
+const CHANNEL = "shortage-page-v1";
+const DEADLINE = Date.parse("2026-12-16T00:00:00+09:00");
+const PUBLIC_VERIFY = "BMRjJyT_WXEQG8kJ3LA7gmFvgyQd9xx_S6SFrpN7vYo";
+const byId = id => document.getElementById(id);
+const status = text => { byId("message").textContent=text; };
+const active = () => { if (Date.now()>=DEADLINE || window.top!==window.self) throw Error("この試験ページは利用できません。"); };
+let companion, client, current, pending, busy=false, retrySave;
+const inbound = new Map();
+const bytes = s => Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")), c=>c.charCodeAt(0));
+byId("version").textContent=APP_VERSION+"　試験期限 12月15日まで";
+function request(mode, args={}) {
+  active();
+  if (!companion || companion.closed) throw Error("試験用ログインを開いてください。");
+  const nonce=crypto.randomUUID();
+  return new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>{inbound.delete(nonce);reject(Error("試験用ログイン画面と通信できません。ログイン状態を確認してください。"));},35000);
+    inbound.set(nonce,{resolve,reject,timer});
+    companion.postMessage({channel:CHANNEL,mode,nonce,...args},LOCAL);
+  });
+}
+window.addEventListener("message",async event=>{
+  if(event.origin!==LOCAL || event.source!==companion || event.data?.channel!==CHANNEL) return;
+  const msg=event.data;
+  if(msg.ready===true){ if(!busy) run(load); return; }
+  const waiter=inbound.get(msg.nonce);
+  if(!waiter)return;
+  inbound.delete(msg.nonce);clearTimeout(waiter.timer);
+  try{
+    if(msg.error) throw Error(String(msg.error).slice(0,160));
+    const key=await crypto.subtle.importKey("raw",bytes(PUBLIC_VERIFY),"Ed25519",false,["verify"]);
+    const body=bytes(msg.ticket.data);
+    if(!await crypto.subtle.verify("Ed25519",key,bytes(msg.ticket.signature),body))throw Error("試験端末の署名が一致しません。");
+    const data=JSON.parse(new TextDecoder().decode(body));
+    if(data.nonce!==msg.nonce || data.expires*1000<=Date.now())throw Error("回答の有効期限が切れました。");
+    waiter.resolve(data);
+  }catch(e){waiter.reject(e);}
+});
+async function master(action, params){
+  active();
+  if(!client){
+    const frame=document.createElement("iframe");frame.hidden=true;frame.title="マスター管理の認証";
+    const loaded=new Promise((resolve,reject)=>{frame.onload=resolve;frame.onerror=()=>reject(Error("マスター管理の読み込みに失敗しました。"));});
+    frame.src="./";document.body.append(frame);await loaded;
+    if(typeof frame.contentWindow.gasPostAsync!=="function"){frame.remove();throw Error("社内ポータルからマスター管理にログインしてください。");}
+    client=frame.contentWindow;
+  }
+  const res=await client.gasPostAsync({action,...params});
+  if(res?.ok!==true) throw Error("マスター管理が処理を完了できません。編集権限と通信状態を確認してください。");
+  return res;
+}
+async function stock(item){
+  const rules=await master("getViewFilterCurrent",{product_set_ids:[Number(item.set)]});
+  const rule=rules.results?.[0];
+  if(rules.results?.length!==1 || String(rule.product_set_id)!==item.set || String(rule.before_visible_customer_id)!==item.customer ||
+     String(rule.before_view_group_filter).split(",").map(x=>x.trim()).sort().join()!==[...item.groups].sort().join())
+    throw Error("社内限定の表示条件を照合できません。");
+  const found=await master("searchProducts",{keyword:item.name,withStock:true});
+  const p=found.products?.[0];
+  if(found.products?.length!==1 || String(p.id)!==item.product || String(p.set_id)!==item.set || p.product_no!==item.code || p.name!==item.name)
+    throw Error("対象の品番と規格を照合できません。");
+  const open=String(p.stock_flag)==="1";
+  if(!open && !(String(p.stock_flag)==="0" && String(p.stock)==="0"))throw Error("試験対象外の在庫状態です。");
+  return {open,visible:p.flag==="表示" && p.set_flag==="表示"};
+}
+function show(item){
+  current=item;byId("detail").hidden=false;byId("product").textContent=item.name+"（"+item.code+"）";
+  byId("current").textContent="最新の回答　"+({stop:"受付停止",resume:"受付再開"}[item.answer]||"未登録")+(item.due?"　次回確認 "+item.due:"");
+}
+async function load(){
+  const item=await request("read");show(item);const s=await stock(item);
+  status("試験DBの回答を照合しました。Bモールは"+(s.open?"無制限":"数量管理・在庫0")+"、"+(s.visible?"社内限定表示":"商品または規格が非表示")+"です。");
+  pending=["stop","resume"].includes(item.answer) && (s.open!==(item.answer==="resume"))?item:null;
+  byId("retry").hidden=!pending;
+}
+async function confirmLatest(item){
+  const r=await request("read");
+  if(r.revision!==item.revision || r.code!==item.code || r.answer!==item.answer)throw Error("最新の回答が変わりました。保存済みの状態を照会してください。");
+}
+async function applySaved(item){
+  if(!item || !["stop","resume"].includes(item.answer))throw Error("保存済みの回答を照会してください。");
+  pending=item;byId("retry").hidden=false;
+  const targetOpen=item.answer==="resume";let s=await stock(item);
+  if(!s.visible)throw Error("試験品が非表示です。社内限定の表示設定を確認してください。");
+  await confirmLatest(item);
+  if(s.open!==targetOpen)await master("setStock",{productNo:item.code,stock:targetOpen?1:0});
+  s=await stock(item);
+  if(!s.visible || s.open!==targetOpen)throw Error("Bモールへの反映を確認できません。");
+  await confirmLatest(item);
+  pending=null;byId("retry").hidden=true;status(item.name+"　回答 "+item.revision+" を保存済み。Bモールで"+(targetOpen?"受付再開（無制限）":"受付停止（在庫0）")+"を確認しました。");
+}
+async function save(){
+  const answer=byId("answer").value;
+  if(!answer)throw Error("受付停止または受付再開を選んでください。");
+  const fields={revision:current.revision,answer,month:answer==="stop"?byId("month").value:"",period:answer==="stop"?byId("period").value:"",replyOn:answer==="stop"?byId("replyOn").value:""};
+  if(fields.period&&!fields.month)throw Error("上旬・中旬・下旬を指定する場合は月も入力してください。");
+  const s=await stock(current); if(!s.visible)throw Error("開始前に社内限定の表示を確認してください。");
+  const signature=JSON.stringify(fields);
+  if(retrySave?.signature!==signature) retrySave={signature,opId:crypto.randomUUID()};
+  const item=await request("save",{...fields,opId:retrySave.opId});
+  retrySave=null;show(item);status("回答 "+item.revision+" を保存しました。Bモールに反映中です。");
+  await applySaved(item);
+}
+async function run(fn){
+  if(busy)return;busy=true;byId("fields").disabled=true;byId("connect").disabled=true;
+  status("試験DBとマスター管理を確認中です…");
+  try{active();await navigator.locks.request("shortage-page-v1",{ifAvailable:true},lock=>{
+    if(!lock)throw Error("別の試験タブが処理中です。");return fn();
+  });}catch(e){status((pending?"回答 "+pending.revision+" は保存済み。Bモールは確認待ちです。":"")+e.message);}
+  finally{busy=false;byId("fields").disabled=false;byId("connect").disabled=false;}
+}
+byId("connect").onclick=()=>{try{active();companion=window.open(LOCAL+"/companion","_blank");status(companion?"開いた試験用画面でログインしてください。":"ポップアップを開けませんでした。");}catch(e){status(e.message);}};
+byId("answer").onchange=()=>{byId("dates").hidden=byId("answer").value!=="stop";};
+byId("save").onclick=()=>run(save);byId("refresh").onclick=()=>run(load);byId("retry").onclick=()=>run(()=>applySaved(pending));
+if(Date.now()>=DEADLINE || window.top!==window.self){byId("connect").disabled=true;status("この試験の受付は終了しています。");}
+</script></body></html>
