@@ -950,6 +950,12 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
       <div id="csv-filename" style="font-size:12px;color:var(--text-light);padding-left:2px;"></div>
     </div>
 
+    <div class="card" id="shortage-card" hidden>
+      <div class="card-label">メーカー欠品の確認</div>
+      <button type="button" class="btn btn-primary" id="shortage-open">今日確認する</button>
+      <div role="status" id="shortage-summary"></div>
+    </div>
+
     <div class="card">
       <div class="card-label">発注情報</div>
       <div class="form-group">
@@ -1587,7 +1593,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.105.0-db';
+const APP_VERSION    = 'v1.106.0-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -1682,6 +1688,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   document.getElementById('version-label').textContent = APP_VERSION;
   syncOrderDateInputs();
+  if (DATA_BACKEND === 'db') initShortageReview();
 
   try {
     const saved = sessionStorage.getItem(SS_CART);
@@ -13137,5 +13144,269 @@ if(typeof module!=='undefined')module.exports={orderSupplyRows};
 })();
 </script>
 <!-- VIEWPORT_REPAIR_END -->
+<style>
+#sr-shortage-dialog {
+  width: min(94vw, 640px);
+  max-height: 88dvh;
+  padding: 16px;
+  color: #17332d;
+  border: none;
+  border-radius: 16px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+#sr-shortage-dialog::backdrop { background: #172e3866; }
+#sr-shortage-dialog [hidden], #shortage-card[hidden] { display: none !important; }
+#sr-shortage-dialog .panel-head { display: flex; align-items: center; justify-content: space-between; }
+#sr-shortage-dialog :is(input,select,button,summary), #shortage-open {
+  min-height: 44px;
+  font-size: 16px;
+  max-width: 100%;
+  margin-block: 5px;
+  padding: 8px;
+  border: 1px solid #71958b;
+  border-radius: 8px;
+  background: white;
+  color: #195947;
+  cursor: pointer;
+}
+#sr-shortage-dialog :is(input,select,label,.result), #shortage-open { display: block; width: 100%; }
+#sr-shortage-dialog .result { text-align: left; overflow-wrap: anywhere; }
+#sr-shortage-dialog :is(button,summary):active, #shortage-open:active { background: #bcebd6; }
+#sr-shortage-dialog :focus-visible, #shortage-open:focus-visible { outline: 3px solid #3079bd; }
+#sr-shortage-dialog :is(button,select):disabled { opacity: .6; }
+#sr-shortage-dialog :is(h2,h3) { font-size: 17px; margin: 12px 0; }
+#sr-shortage-dialog :is(p,li), #shortage-summary { font-size: 14px; line-height: 1.6; }
+#sr-shortage-dialog .lineslot, #sr-sync, #sr-message:not(:empty) {
+  padding: 10px;
+  margin: 8px 0;
+  background: #eef6f1;
+  border-radius: 8px;
+}
+#sr-shortage-dialog #sr-message { color: #794500; position: sticky; top: 0; z-index: 1; }
+</style>
+
+<dialog id="sr-shortage-dialog" aria-labelledby="sr-shortage-title">
+ <header class="panel-head"><h2 id="sr-shortage-title">メーカー欠品の確認</h2><button id="sr-close-panel" type="button">閉じる</button></header>
+ <aside class="panel-controls">
+  <p id="sr-access"></p><p id="sr-source-stamp"></p>
+ </aside>
+ <p id="sr-message" role="status"></p>
+ <section id="sr-listing">
+  <label>商品を検索<input id="sr-find" type="search" placeholder="品番・仕入先・商品名"></label>
+  <div id="sr-items"></div>
+ </section>
+ <section id="sr-detail" hidden>
+  <button id="sr-to-list" type="button">‹ 一覧に戻る</button>
+  <h3 id="sr-product" tabindex="-1"></h3><p id="sr-acceptance"></p>
+  <p id="sr-sync"></p>
+  <button type="button" id="sr-retry" hidden>反映を再試行</button>
+  <div id="sr-lines"></div>
+  <form id="sr-reply">
+   <h3>メーカー回答を記録</h3>
+   <label>メーカー出荷予定月<input type="month" id="sr-month"></label>
+   <label>時期<select id="sr-period"><option value="">月のみ・未定</option><option>上旬</option><option>中旬</option><option>下旬</option></select></label>
+   <label>新規注文分の供給<select id="sr-answer" required><option value="">選択してください</option><option value="wait">数量確認中・受付維持</option><option value="stop">供給できない・受付停止</option><option value="resume">供給できる・受付再開／継続</option></select></label>
+   <label id="sr-reply-date-label">メーカーの次回回答日<input type="date" id="sr-reply-on"><small>未入力なら3営業日後に再確認</small></label>
+   <button type="submit" class="btn btn-primary">回答を保存</button>
+  </form>
+  <h3>回答履歴</h3><ul id="sr-history"></ul>
+ </section>
+</dialog>
+
+<script>
+// 発注画面の認証と通信を共有し、回答の保存と店舗への反映を区別する。
+function initShortageReview() {
+  const field = id => document.getElementById('sr-' + id);
+  const card = document.getElementById('shortage-card');
+  const open = document.getElementById('shortage-open');
+  const summary = document.getElementById('shortage-summary');
+  const dialog = field('shortage-dialog');
+  const message = field('message');
+  const names = {wait:'回答待ち', stop:'受付停止', resume:'受付再開・継続'};
+  const statuses = {pending:'反映待ち', hold:'保留', error:'反映失敗', done:'照合済み'};
+  let data;
+  let current;
+  let busy = false;
+  let operation;
+  let pendingReply;
+
+  function element(tag, text) {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    return node;
+  }
+
+  function due(item) {
+    return item.due && item.due <= data.businessDate;
+  }
+
+  function list() {
+    if (!data) return;
+    const query = field('find').value.trim().toLowerCase();
+    const results = field('items');
+    results.replaceChildren();
+    const sorted = [...data.items].sort((a,b) => (a.due || '9999').localeCompare(b.due || '9999'));
+    for (const item of sorted) {
+      const title = item.supplierName + ' ／ ' + item.name + '（' + item.code + '）';
+      if (query && !title.toLowerCase().includes(query)) continue;
+      const button = element('button', title);
+      button.type = 'button';
+      button.className = 'result';
+      const sync = item.sync ? statuses[item.sync.status] : '連携対象外';
+      const date = item.due ? '確認日 ' + item.due : '確認日なし';
+      const status = item.stopped ? '社内判断・停止' : '社内判断・受付可';
+      button.append(element('p', (due(item) ? '要確認　' : '') + date + ' ／ ' + status + ' ／ ' + sync));
+      button.onclick = () => {
+        message.textContent = '';
+        detail(item);
+        field('product').focus();
+      };
+      results.append(button);
+    }
+    if (!results.childElementCount) results.textContent = '該当する商品はありません。';
+  }
+
+  function detail(item) {
+    current = item;
+    operation = crypto.randomUUID();
+    pendingReply = null;
+    field('listing').hidden = true;
+    field('detail').hidden = false;
+    field('product').textContent = item.supplierName + ' ／ ' + item.name + '（' + item.code + '）';
+    field('acceptance').textContent = (item.stopped ? '社内判断・停止' : '社内判断・受付可') + ' ／ 次の確認 ' + (item.due || 'なし');
+    const sync = item.sync;
+    field('sync').textContent = sync
+      ? 'Bモール　' + statuses[sync.status] + ' ／ ' + sync.message + ' ／ 自社在庫 ' + (sync.qty ?? '未確認')
+      : 'Bモール連携対象外。回答は社内で共有します。';
+    field('retry').hidden = !data.canEdit || !['error','hold'].includes(sync?.status);
+    field('lines').replaceChildren();
+    for (const line of item.lines) {
+      const box = element('div', '発注 ' + line.order_no + ' ／ 未入荷 ' + line.remaining +
+        ' ／ 着予定 ' + (line.expected || '未定') + (line.matched ? '' : '（照合保留）'));
+      box.className = 'lineslot';
+      if (data.canEdit && line.remaining > 0) {
+        const input = document.createElement('input');
+        input.type = 'date';
+        input.value = line.expected || '';
+        input.setAttribute('aria-label', '発注 ' + line.order_no + ' の着予定');
+        const save = element('button','着予定を保存');
+        save.type = 'button';
+        save.onclick = () => {
+          if (!input.value) {
+            message.textContent = '着予定を選んでください。';
+            return;
+          }
+          submit(save,{kind:'arrival',order:line.order_no,line:line.line_no,promised:input.value,previous:line.promised});
+        };
+        box.append(input,save);
+      }
+      field('lines').append(box);
+    }
+    field('reply').hidden = !data.canEdit;
+    field('reply').reset();
+    field('reply-date-label').hidden = false;
+    field('history').replaceChildren(...item.history.map(row => element('li',
+      row.recordedOn + '　' + names[row.answer] + '　' + (row.month || '') + (row.period || '') +
+      ' ／ 次の確認 ' + (row.reviewOn || 'なし'))));
+  }
+
+  async function reload(item) {
+    const result = await dbRpc('get_shortage_review',{});
+    if (!result?.success) throw Error('一覧を取得できません。権限と通信を確認してください。');
+    data = result;
+    card.hidden = false;
+    open.textContent = '今日確認する　' + data.items.filter(due).length + '規格';
+    const outstanding = data.items.filter(row => row.sync && row.sync.status !== 'done');
+    summary.textContent = 'Bモール未反映・保留 ' + outstanding.length + '規格';
+    field('access').textContent = data.canEdit ? '仕入担当' : '閲覧のみ';
+    field('source-stamp').textContent = data.sourceAt
+      ? '仕入実績 ' + new Date(data.sourceAt).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'}) : '仕入明細なし';
+    list();
+    if (item) {
+      const fresh = data.items.find(row => row.code === item.code && row.supplier === item.supplier);
+      if (fresh) detail(fresh);
+      else showList();
+    }
+  }
+
+  function showList() {
+    current = null;
+    field('detail').hidden = true;
+    field('listing').hidden = false;
+    message.textContent = '';
+  }
+
+  async function submit(button, values) {
+    if (busy || !current || !data.canEdit) return;
+    const item = current;
+    const payload = {...values, supplier:item.supplier, code:item.code, revision:item.revision};
+    const label = button.textContent;
+    busy = true;
+    button.textContent = '保存中…';
+    const controls = dialog.querySelectorAll('button,input,select');
+    controls.forEach(control => control.disabled = true);
+    let saved = false;
+    try {
+      const result = await dbRpc('save_shortage_review',payload,{write:true});
+      if (!result?.success) {
+        const reason = result?.error || result?.code;
+        if (reason === 'CONFLICT') throw Error('別の更新があります。閉じて最新の内容を確認してください。');
+        if (reason === 'FORBIDDEN') throw Error('仕入担当の権限を確認してください。');
+        if (reason === 'INPUT_INVALID') throw Error('出荷予定月と次回回答日を確認してください。');
+        throw Error('保存結果を確認できません。同じ内容で再試行できます。');
+      }
+      saved = true;
+      await reload(item);
+      message.textContent = item.name + '　' + (values.kind === 'retry' ? '再試行を受け付けました。' :
+        values.kind === 'arrival' ? '着予定を保存しました。' : names[values.answer] + 'を保存しました。');
+      dialog.scrollTop = 0;
+    } catch (error) {
+      message.textContent = saved ? '保存済みです。閉じて一覧を再取得してください。' : error.message;
+    } finally {
+      controls.forEach(control => control.disabled = false);
+      button.textContent = label;
+      busy = false;
+    }
+  }
+
+  field('reply').onsubmit = event => {
+    event.preventDefault();
+    const answer = field('answer').value;
+    const reply = {kind:'reply',answer,month:field('month').value,period:field('period').value,
+      replyOn:answer === 'resume' ? '' : field('reply-on').value};
+    // 応答消失後、同じ入力の再送には同じ操作IDを使う。
+    const fingerprint = JSON.stringify(reply);
+    if (pendingReply && pendingReply !== fingerprint) operation = crypto.randomUUID();
+    pendingReply = fingerprint;
+    submit(field('reply').querySelector('button'),{...reply,opId:operation});
+  };
+  field('answer').onchange = () => field('reply-date-label').hidden = field('answer').value === 'resume';
+  field('retry').onclick = () => submit(field('retry'),{kind:'retry'});
+  field('find').oninput = list;
+  field('to-list').onclick = showList;
+  field('close-panel').onclick = () => dialog.close();
+  dialog.oncancel = event => { if (busy) event.preventDefault(); };
+  open.onclick = async () => {
+    if (busy) return;
+    showList();
+    field('items').textContent = '読み込み中…';
+    field('find').disabled = true;
+    dialog.showModal();
+    busy = true;
+    try { await reload(); }
+    catch (error) { message.textContent = error.message; field('items').replaceChildren(); }
+    finally { busy = false; field('find').disabled = !data; }
+  };
+  reload().catch(() => {
+    card.hidden = false;
+    open.textContent = '欠品一覧を再取得';
+    summary.textContent = '未取得';
+  });
+}
+
+
+
+</script>
 </body>
 </html>
