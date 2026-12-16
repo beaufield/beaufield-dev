@@ -857,6 +857,8 @@
 #ai-mobile-modal p,#ai-mobile-modal li {line-height:1.6;overflow-wrap:anywhere;}
 #ai-mobile-modal .ai-mobile-user,#ai-mobile-modal .ai-mobile-assistant {white-space:pre-wrap;overflow-wrap:anywhere;border-radius:8px;padding:10px;margin:10px 0;font-size:14px;background:#eaf3ef;}
 #ai-mobile-modal .ai-mobile-assistant {background:#f3f5f4;}
+#ai-mobile-modal #ai-mobile-feedback:not(:empty) {margin:6px 0;color:#853a12;font-weight:600;line-height:1.4;}
+#ai-mobile-modal .ai-mobile-coverage {white-space:pre-line;background:#eaf5ef;color:#125438;border-radius:8px;padding:7px 10px;margin:6px 0;font-weight:600;line-height:1.55;font-variant-numeric:tabular-nums;}
 #ai-mobile-modal .ai-mobile-item {border-bottom:1px solid var(--border,#ddd);padding:10px 0;overflow-wrap:anywhere;}
 #ai-mobile-modal .ai-mobile-item strong {display:block;margin-top:5px;}
 @media(max-width:480px) {#ai-mobile-modal {padding:0;}#ai-mobile-modal .ai-mobile-panel {max-height:100dvh;min-height:100dvh;border-radius:0;padding:16px 12px;padding-bottom:max(16px,env(safe-area-inset-bottom));}#ai-mobile-modal #ai-mobile-ask,#ai-mobile-modal #ai-mobile-continue,#ai-mobile-modal #ai-mobile-apply {width:100%;}}
@@ -1584,9 +1586,9 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
     <textarea id="ai-mobile-request" maxlength="2000" rows="5"></textarea>
     <button type="button" class="btn btn-primary" id="ai-mobile-ask">AIに相談する</button>
     <p id="ai-mobile-status" role="status" aria-live="polite"></p><button type="button" class="btn btn-outline" id="ai-mobile-reconnect" hidden>接続を確認</button>
-    <div id="ai-mobile-actions" hidden><p id="ai-mobile-summary"></p><button type="button" class="btn btn-primary" id="ai-mobile-apply">候補をまとめてカートに入れる</button><p class="ai-order-hint">商品と数量を一括で入れて確認画面へ進みます。注文の保存・出力は次の画面で操作します。</p></div>
+    <div id="ai-mobile-actions" hidden><p id="ai-mobile-summary"></p><button type="button" class="btn btn-primary" id="ai-mobile-apply">候補をまとめてカートに入れる</button><div id="ai-mobile-feedback" role="status"></div><p class="ai-order-hint">同じ仕入先のカートには確認後に追加します。ここでは発注は保存されません。</p></div>
     <div id="ai-mobile-conversation"></div>
-    <div id="ai-mobile-result" hidden><h4>発注候補</h4><ul id="ai-mobile-conditions"></ul><div id="ai-mobile-rows"></div><p id="ai-mobile-total"></p><ul id="ai-mobile-warnings"></ul></div>
+    <div id="ai-mobile-result" hidden><h4>発注候補</h4><ul id="ai-mobile-conditions"></ul><p id="ai-mobile-months-answer" role="status" hidden></p><div id="ai-mobile-rows"></div><p class="ai-order-hint">月数は直近90日の需要を月換算した目安です。入荷後は帳簿在庫＋未入荷＋今回の発注分です。既存カートの数量は含みません。</p><p id="ai-mobile-total"></p><ul id="ai-mobile-warnings"></ul></div>
     <div id="ai-mobile-followup" hidden><label for="ai-mobile-answer">追加の希望・確認への回答</label><textarea id="ai-mobile-answer" maxlength="2000" rows="3" placeholder="例：他の条件はそのままで、calmを最低6本にして"></textarea><button type="button" class="btn btn-primary" id="ai-mobile-continue">この条件で続ける</button></div>
   </div>
 </div>
@@ -1595,7 +1597,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.107.0-db';
+const APP_VERSION    = 'v1.108.0-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -10525,7 +10527,7 @@ function prepareProposalCartAddition(supplierCode, incoming, picked) {
 }
 
 // 提案カード・系列別ボタンから同じ仕入先の入力中カートへは追加する。
-function startOrderWithPicked(supplierCode, picked, toastLabel) {
+function startOrderWithPicked(supplierCode, picked, toastLabel, checkMerge) {
   if (!picked.length) { showToast('商品にチェックを入れてください', 'error'); return; }
   const append = cartItems.length > 0 && currentOrder.supplierCode && supplierCode &&
     aiOrderSupplierSame(currentOrder.supplierCode, supplierCode);
@@ -10541,13 +10543,14 @@ function startOrderWithPicked(supplierCode, picked, toastLabel) {
     else next = incoming;
     neiGuardItems(next, supplierCode);
     SatoOxOrderForm.guard(next, supplierCode, date);
-  } catch(e) { showToast(e.message, 'error'); return; }
+  } catch(e) { if (checkMerge) throw e; showToast(e.message, 'error'); return; }
   if (productMaster.length === 0 &&
       !confirm('商品マスターが未読込のため、JAN・単位なしで追加します。\nこのまま続けますか？')) return;
   if (append) {
+    const extra = checkMerge ? checkMerge(next) : '';
     const details = changes.length ? '\n\n同じ商品は数量を合算します。\n' + changes.join('\n') : '';
     const label = revisionBaseOrderNo ? '修正中の発注' : 'カート';
-    if (!confirm(`「${currentOrder.supplierName}」の${label}に${picked.length}件を追加しますか？\n今の${cartItems.length}件は残ります。追加後は${next.length}件です。${details}`)) return;
+    if (!confirm(`「${currentOrder.supplierName}」の${label}に${picked.length}件を追加しますか？\n今の${cartItems.length}件は残ります。追加後は${next.length}件です。${extra}${details}`)) return;
   } else {
     if (cartItems.length && !confirm('カートに商品が残っています。\n破棄して提案から新しい発注を始めますか？')) return;
     const supplier = masters.suppliers.find(s => s.code === supplierCode);
@@ -10566,6 +10569,7 @@ function startOrderWithPicked(supplierCode, picked, toastLabel) {
   renderItemList();
   updateInventoryCartBtn();
   showToast(`${toastLabel || '提案'}から${picked.length}件をカートに追加しました`, 'success');
+  return true;
 }
 
 /* === 発注条件の相談: 決定的な候補生成。AI接続は利用条件の判定後に追加する。 === */
@@ -10691,7 +10695,10 @@ async function aiOrderReadLiveSnapshot(supplierCode) {
 /* AI_MOBILE_BEGIN: 本番と同じ認証RPCで本人限定相談。発注保存は呼ばない。 */
 const aiMobile={epoch:0,history:[],supplier:null,jobId:null,busy:false,analysisId:null,previousFocus:null,scroll:'',online:false,candidate:null,applying:false};
 const aiMobileEl=id=>document.getElementById('ai-mobile-'+id);
-function aiMobileStatus(text) {aiMobileEl('status').textContent=text;}
+function aiMobileStatus(text) {
+  aiMobileEl('status').textContent=text;
+  aiMobileEl('feedback').textContent=aiMobile.applying ? text : '';
+}
 function aiMobileBusy(value) {
   aiMobile.busy=value;['ask','continue'].forEach(id=>{aiMobileEl(id).disabled=value||!aiMobile.online;});
   aiMobileEl('apply').disabled=value||aiMobile.applying||!aiMobile.candidate;
@@ -10769,6 +10776,55 @@ function aiMobileVerifyDraft(value) {
     throw new Error('候補の合計金額・予算上限を確認できません。');
   return draft.rows.filter(row=>row.qty>0);
 }
+// 候補作成時と同じ直近月間需要を使用。ケース数で割らず、商品の実数量に揃える。
+function aiMobileCoverage(row,metric) {
+  const demand=metric?.recentDemandMonthly;
+  if(!Number.isFinite(demand)||demand<=0)return '月間需要が不明または0のため、月数は算出できません。';
+  const months=n=>{
+    const m=n/demand;
+    if(!Number.isFinite(m))return '算出不可';
+    if(m<0)return '在庫不足';
+    if(m>0&&m<0.1)return '0.1か月未満';
+    return '約'+m.toFixed(1)+'か月分';
+  };
+  const total=metric.stock+metric.onOrder+row.qty;
+  return '今回の発注分　'+months(row.qty)+'\n入荷後の合計　'+months(total)+'（'+total+'点）';
+}
+function aiMobileMonthsQuestion(text) {
+  const t=text.normalize('NFKC').replace(/\s+/g,'').replace(/(?:この|今回の)?(?:注文|発注|追加)(?:数|分|数量)/g,'');
+  // 数量変更や別条件がある場合は通常の相談を維持する。
+  return /何[かカヶケ箇ヵ]?月|何げつ|在庫月数|なんかげつ/.test(t) &&
+    !/変更|増や|減ら|除外|除い|追加して|再計算|組み直|にして|にすると|にしたら|以内|以上|以下|予算|円|カート|[0-9]+(?:ケース|本|個|点|箱)(?:に|ずつ|でなく)|[0-9]+[かカヶケ箇ヵ]?月/.test(t);
+}
+function aiMobileShowMonths() {
+  const answer=aiMobileEl('months-answer');
+  const cards=aiMobileEl('rows').children;
+  aiMobileEl('feedback').textContent='';
+  answer.textContent='表示中の候補の数量で計算しました。入荷後は帳簿在庫・未入荷・今回の発注分の合計です。';
+  answer.hidden=false;
+  aiMobileEl('answer').value='';
+  aiMobileEl('answer').blur?.();
+  // 長い相談履歴があっても、固定の追加ボタンの下に先頭の商品を表示する。
+  const panel=aiMobileEl('modal').querySelector?.('.ai-mobile-panel');
+  if(panel&&cards.length)panel.scrollTop+=answer.getBoundingClientRect().top-panel.getBoundingClientRect().top-aiMobileEl('actions').offsetHeight-8;
+}
+function aiMobileValidateMerge(next,rows,draft) {
+  if(next.length>500)throw new Error('追加後のカートが500明細を超えます。発注を分けてください。');
+  for(const row of rows) {
+    const item=next.find(i=>!i.isHandwritten&&lotCode(i.code)===lotCode(row.code));
+    if(!item||item.qty%row.lot||Number(item.purchasePrice)!==row.unitCost)
+      throw new Error(row.name+'の合算後の数量・単価を確認してください。カートは変更していません。');
+  }
+  const budget=draft.plan?.budgetYen;
+  const known=next.every(i=>!i.isHandwritten&&Number.isFinite(Number(i.purchasePrice))&&Number(i.purchasePrice)>0);
+  const amount=next.reduce((sum,i)=>sum+i.qty*Number(i.purchasePrice),0);
+  if(budget!=null&&(!known||amount>budget))
+    throw new Error('追加後の合計が予算を超えるか、単価が不明です。カートは変更していません。');
+  const norm=t=>String(t||'').normalize('NFKC').toUpperCase().replace(/\s+/g,'');
+  if(draft.plan?.excludedTerms?.some(t=>next.some(i=>norm(i.name).includes(norm(t)))))
+    throw new Error('カートに今回の除外対象があります。先に発注画面で確認してください。');
+  return '\nAIの条件は追加分のみです。'+(known?'追加後の税抜合計は'+amount.toLocaleString('ja-JP')+'円です。':'単価未確認の明細があります。');
+}
 async function aiMobileApplyCandidate() {
   if(aiMobile.busy||aiMobile.applying||!aiMobile.candidate) return;
   const candidate=aiMobile.candidate,epoch=aiMobile.epoch;
@@ -10776,8 +10832,11 @@ async function aiMobileApplyCandidate() {
   try {
     const rows=aiMobileVerifyDraft(candidate.value);
     if(!rows.length||rows.length>500) throw new Error('通常の発注画面で扱える商品数を超えています。候補の対象を分けてください。');
-    if(savedOrderNo||orderRequestId||revisionBaseOrderNo) throw new Error('保存済み・送信中・修正中の発注があります。現在の発注を整理してから候補を反映してください。');
-    if(cartItems.length) throw new Error('カートに商品があります。内容を残したまま追加すると予算や除外条件が変わるため、先に現在のカートを完了または破棄してください。');
+    if(savedOrderNo||orderRequestId||revisionBaseOrderNo||savedOrderInactive) throw new Error('保存済み・送信中・修正中の発注があります。現在の発注を整理してから候補を反映してください。');
+    const supplierCode=candidate.snapshot.supplier.code;
+    if(cartItems.length&&(!currentOrder.supplierCode||!aiOrderSupplierSame(currentOrder.supplierCode,supplierCode)))
+      throw new Error('別の仕入先のカートがあります。現在の発注を完了してから追加してください。');
+    const before=JSON.stringify([cartItems,currentOrder]);
     const fresh=await aiOrderReadLiveSnapshot(candidate.snapshot.supplier.code);
     if(epoch!==aiMobile.epoch||candidate!==aiMobile.candidate) return;
     if(fresh.analysisId!==candidate.snapshot.analysisId||fresh.analysisInputAt!==candidate.snapshot.analysisInputAt||
@@ -10788,16 +10847,18 @@ async function aiMobileApplyCandidate() {
     for(const row of rows) {
       const current=fresh.metrics.find(r=>r.code===row.code),old=candidate.snapshot.metrics.find(r=>r.code===row.code);
       if(itemDeferral(row.code,fresh.supplier.code)?.reason) throw new Error('見送り中の商品があります。新しい相談を作ってください。');
-      const master=productMaster.find(r=>r.code===row.code&&String(r.supplierCD)===String(fresh.supplier.code));
+      const master=productMaster.find(r=>r.code===row.code&&aiOrderSupplierSame(r.supplierCD,fresh.supplier.code));
       if(!current||!old||!master||!master.jan||master.discontinued==='廃番'||current.excluded||current.eolFlagged||
          current.lot!==row.lot||current.unitCost!==row.unitCost||current.stock!==old.stock||current.onOrder!==old.onOrder||fresh.blockedCodes.includes(row.code))
         throw new Error('候補の商品・在庫・未入荷・価格・最低発注数が変わりました。新しい相談を作ってください。');
     }
     // 読取中に別操作でカートが変わっても上書きしない。保存/出力APIはここでは呼ばない。
-    if(cartItems.length||savedOrderNo||orderRequestId||revisionBaseOrderNo) throw new Error('現在のカートが変わりました。反映を止めました。');
-    startOrderWithPicked(fresh.supplier.code,rows.map(row=>({p:{code:row.code,name:row.name,supplierCode:fresh.supplier.code,supplierName:fresh.supplier.name},qty:row.qty})),'AI相談の候補');
-    if(cartItems.length!==rows.length||rows.some(row=>!cartItems.some(item=>item.code===row.code&&item.qty===row.qty)))
-      throw new Error('カートへの反映を確認できません。発注画面を確認してください。');
+    if(before!==JSON.stringify([cartItems,currentOrder])||savedOrderNo||orderRequestId||revisionBaseOrderNo||savedOrderInactive)
+      throw new Error('現在のカートが変わりました。反映を止めました。');
+    const picked=rows.map(row=>({p:{code:row.code,name:row.name,supplierCode,supplierName:fresh.supplier.name},qty:row.qty}));
+    const applied=startOrderWithPicked(supplierCode,picked,'AI相談の候補',
+      next=>aiMobileValidateMerge(next,rows,candidate.value.draft));
+    if(!applied) throw new Error('追加をキャンセルしました。カートは変更していません。');
     await aiMobileClose();goToConfirm();
   } catch(error) {if(epoch===aiMobile.epoch) aiMobileStatus(error.message);}
   finally {aiMobile.applying=false;aiMobileBusy(false);}
@@ -10813,6 +10874,8 @@ async function aiMobileAsk(followup) {
   if(!wording || wording.length>2000 || followup && !aiMobile.history.length) {aiMobileStatus('希望または確認への回答を入力してください。');return;}
   // カート反映はブラウザーで実行できる。既存候補をAIへ再送・再計算させない。
   if(followup && aiMobile.candidate && aiMobileIsCartRequest(wording)) {await aiMobileApplyCandidate();return;}
+  if(followup && aiMobile.candidate && aiMobileMonthsQuestion(wording)) {aiMobileShowMonths();return;}
+  aiMobileEl('months-answer').hidden=true;
   const history=followup?[...aiMobile.history,{role:'user',text:wording}]:[{role:'user',text:wording}];
   const messages=history.filter(x=>x.role==='user').map(x=>x.text);
   if(messages.length>12 || messages.join('').length>8000 || history.length>24 || history.reduce((n,x)=>n+x.text.length,0)>16000) {aiMobileStatus('会話が長くなりました。希望をまとめて、新しい相談を始めてください。');return;}
@@ -10846,18 +10909,25 @@ async function aiMobileAsk(followup) {
     if(value.status==='proposed' && aiMobileVerifyDraft(value).some(row=>snapshot.metrics.find(r=>r.code===row.code)?.excluded))
       throw new Error('見送り・除外中の商品が候補に含まれています。相談をやり直してください。');
     const summary=value.status==='proposed'?aiMobileVerifyDraft(value).length+'品目・'+value.draft.rows.reduce((n,r)=>n+r.qty,0)+'点 / 税抜 '+Number(value.draft.totalAmount).toLocaleString('ja-JP')+'円':'';
-    const answer=value.status==='proposed'?summary+'の候補ができました。「候補をまとめてカートに入れる」で、商品と数量を一括で追加して確認画面へ進めます。':value.message;
-    aiMobile.history=[...history,{role:'assistant',text:[answer,...value.questions,decisionNote].filter(Boolean).join('\n')}];aiMobile.analysisId=snapshot.analysisId;aiMobile.jobId=null;
+    // カート操作についての誤案内は避け、数量の根拠など相談への回答は残す。
+    const explanation=value.message.split(/(?<=[。！？])|\n/).filter(line=>!/カート|保存でき|送信でき/.test(line)).join('').trim();
+    const answer=value.status==='proposed'?(explanation?explanation+'\n':'')+summary+'の候補ができました。「候補をまとめてカートに入れる」で、商品と数量を一括で追加して確認画面へ進めます。':value.message;
+    aiMobile.history=[...history,{role:'assistant',text:[answer,...value.questions,decisionNote].filter(Boolean).join('\n').slice(0,3000)}];aiMobile.analysisId=snapshot.analysisId;aiMobile.jobId=null;
     aiMobileRenderConversation();aiMobileEl('answer').value='';aiMobileEl('followup').hidden=value.status!=='proposed' && !value.questions.length;
     aiMobileEl('basis').textContent=snapshot.supplier.name+' / 在庫の基準 '+snapshot.analysisInputAt;
     if(value.status==='proposed') {
       aiMobile.candidate={value,snapshot,request};
       aiMobileEl('summary').textContent=summary;aiMobileEl('actions').hidden=false;
       aiMobileLines('conditions',value.constraints);aiMobileLines('warnings',value.draft.warnings);aiMobileEl('rows').replaceChildren();
-      value.draft.rows.forEach(row=>{
+      const metrics=new Map(snapshot.metrics.map(m=>[m.code,m]));
+      value.draft.rows.filter(row=>row.qty>0).forEach(row=>{
         const card=document.createElement('div');card.className='ai-mobile-item';const name=document.createElement('span'),qty=document.createElement('strong');
         const quantity=value.draft.mode==='case_order'?`${row.cases}ケース（${row.qty}個・1ケース${row.pack}個）`:row.qty+'点';
-        name.textContent=row.name;qty.textContent=quantity+' / 税抜 '+Number(row.amount).toLocaleString('ja-JP')+'円';const stock=document.createElement('span');stock.textContent='帳簿在庫 '+row.stock+'点 / 未入荷 '+row.onOrder+'点';card.append(name,qty,stock);aiMobileEl('rows').appendChild(card);
+        name.textContent=row.name;qty.textContent=quantity+' / 税抜 '+Number(row.amount).toLocaleString('ja-JP')+'円';const stock=document.createElement('span');stock.textContent='帳簿在庫 '+row.stock+'点 / 未入荷 '+row.onOrder+'点';const metric=metrics.get(row.code);
+        const coverage=document.createElement('div');coverage.className='ai-mobile-coverage';
+        coverage.textContent=aiMobileCoverage(row,metric);
+        if(metric?.recentDemandMonthly>0)stock.textContent+=' / 月間需要 '+metric.recentDemandMonthly.toLocaleString('ja-JP',{maximumSignificantDigits:4})+'点';
+        card.append(name,qty,coverage,stock);aiMobileEl('rows').appendChild(card);
       });
       aiMobileEl('total').textContent=(value.draft.mode==='case_order'?`合計${value.draft.totalCases}ケース / `:'')+'税抜合計 '+Number(value.draft.totalAmount).toLocaleString('ja-JP')+'円';aiMobileEl('result').hidden=false;
     }
