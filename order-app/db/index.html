@@ -37,15 +37,19 @@
       background: var(--bg);
       max-width: 480px;
       margin: 0 auto;
-      padding-bottom: 68px;
-      min-height: 100vh;
+      /* 外枠は画面の高さ。キーボード操作で固定レイヤーだけが浮かないよう、本文だけをスクロール。 */
+      height: 100vh;
+      height: 100dvh;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
     }
 
+    html { overflow: hidden; }
     .app-header {
       background: var(--header-bg);
       padding: 12px 16px;
-      position: sticky;
-      top: 0;
+      flex: none;
       z-index: 100;
       border-bottom: 3px solid var(--primary);
     }
@@ -53,11 +57,8 @@
     .header-sub { font-size: 12px; color: #8E8E93; margin-top: 2px; }
 
     .bottom-nav {
-      /* v1.99.1-db: 中央寄せは transform をやめ left/right/margin で行う（iPhoneでの固定表示のずれ対策） */
-      position: fixed;
-      bottom: 0;
-      left: 0;
-      right: 0;
+      flex: none;
+      padding-bottom: env(safe-area-inset-bottom, 0px);
       margin: 0 auto;
       width: 100%;
       max-width: 480px;
@@ -85,7 +86,7 @@
     .nav-icon { font-size: 22px; }
 
     .screen { display: none; padding: 12px 14px; }
-    .screen.active { display: block; }
+    .screen.active { display: block; flex: 1 1 0; min-height: 0; overflow: auto; overscroll-behavior-y: contain; }
 
     .card {
       background: #ffffff;
@@ -1225,7 +1226,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
   <div id="inv-list-header" style="padding:0 14px 4px;font-size:12px;color:var(--text-light)"></div>
   <div id="inv-list"></div>
   <!-- カートへ移動ボタン（カートに商品がある時だけ表示） -->
-  <div id="inv-cart-btn" style="display:none;position:sticky;bottom:64px;padding:8px 14px">
+  <div id="inv-cart-btn" style="display:none;position:sticky;bottom:0;padding:8px 14px">
     <button class="btn btn-primary" style="width:100%" onclick="resumeCart()">
       🛒 発注画面へ（カート <span id="inv-cart-count">0</span>件）
     </button>
@@ -1593,7 +1594,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.106.0-db';
+const APP_VERSION    = 'v1.106.1-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -9273,9 +9274,10 @@ function mgQtyText(shown, pieces, label) {
 // 再描画で画面が勝手にスクロールしないよう、直前のスクロール位置を保って再描画する
 // （チェックや＋6を押すたびに他の商品が増減して行の並びが変わるため）
 function reRenderProposalsKeepScroll() {
-  const y = window.scrollY;
+  const screen = document.getElementById('screen-proposal');
+  const y = screen.scrollTop;
   renderProposalList();
-  window.scrollTo(0, y);
+  screen.scrollTop = y;
 }
 
 // 「今すぐ組む」「組み直す」「2ロットにする」「ピン操作による再配分」の共通処理。
@@ -13102,11 +13104,7 @@ if(typeof module!=='undefined')module.exports={orderSupplyRows};
 <!-- ORDER_SUPPLY_REVIEW_END -->
 <!-- VIEWPORT_REPAIR_START (v1.99.1-db) -->
 <script>
-// iPhoneでキーボードを閉じたあと、下部メニュー（画面下に固定）と上の見出しが
-// キーボードの高さ分ずれたまま残り、メニューが画面の真ん中に浮くことがある（WebKitの不具合。
-// 見えている範囲の基準位置 visualViewport.offsetTop が0に戻らない）。
-// 入力中でないのにずれていたら、今見えている位置へスクロールし直して基準位置を戻す。
-// 入力中（キーボード表示中）と拡大表示中は正しいずれなので触らない。
+// 本文のスクロール位置は各画面が保持する。入力終了後に外枠だけがずれたら原点へ戻す。
 (function () {
   const vv = window.visualViewport;
   if (!vv) return;
@@ -13124,14 +13122,10 @@ if(typeof module!=='undefined')module.exports={orderSupplyRows};
   function repair() {
     timer = 0;
     if (typing() || vv.scale > 1.01) return;
-    if (vv.offsetTop < 1) { tries = 0; return; }
+    if (vv.offsetTop < 1 && !window.scrollY) { tries = 0; return; }
     if (tries >= 3) return;
     tries++;
-    // 今見えている左上の位置（ずれていても利用者が見ている位置を保つ）
-    const x = Math.round(vv.pageLeft || 0);
-    const y = Math.round(typeof vv.pageTop === 'number' ? vv.pageTop : window.scrollY);
-    window.scrollTo(x, y > 0 ? y - 1 : y + 1);
-    window.scrollTo(x, y);
+    window.scrollTo(0, 0);
     schedule(); // 直ったかをもう一度確かめる（直っていれば tries を0に戻して終わる）
   }
   function schedule() { if (!timer) timer = setTimeout(repair, 150); }
