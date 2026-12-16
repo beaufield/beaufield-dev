@@ -52,8 +52,27 @@
       flex: none;
       z-index: 100;
       border-bottom: 3px solid var(--primary);
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      column-gap: 6px;
+      align-items: center;
     }
-    .app-header h1 { font-size: 17px; font-weight: 700; color: var(--primary); }
+    .app-header > :not(#app-refresh) { grid-column: 1; overflow-wrap: anywhere; }
+    #app-refresh {
+      grid-column: 2; grid-row: 1 / 4;
+      min-height: 44px; min-width: 68px;
+      background: #302C26; color: #FFE3A6;
+      border: 1px solid var(--primary); border-radius: 10px;
+      font-family: inherit; font-weight: 700; font-size: 14px;
+      padding: 6px 9px; cursor: pointer;
+    }
+    #app-refresh.new-version { background: #FFE3A6; color: #211B12; }
+    #app-refresh:disabled { opacity: .75; }
+    @media (max-width: 360px) {
+      .app-header { padding-inline: 10px; }
+      #app-refresh { font-size: 13px; padding-inline: 6px; }
+    }
+    .app-header h1 { font-size: clamp(13px,4.3vw,17px); font-weight: 700; color: var(--primary); }
     .header-sub { font-size: 12px; color: #8E8E93; margin-top: 2px; }
 
     .bottom-nav {
@@ -971,6 +990,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
   <div class="version-label" id="version-label">—</div>
   <h1>📦 ビューフィールド 発注アプリ</h1>
   <div class="header-sub" id="header-sub">発注先を選んでください</div>
+  <button type="button" id="app-refresh" aria-live="polite" aria-label="発注アプリを更新" disabled>↻ 更新</button>
 </header>
 
 <!-- ==============================
@@ -1642,7 +1662,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.108.1-db';
+const APP_VERSION    = 'v1.109.0-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -1763,6 +1783,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   } catch(e) {}
   updateCartNavBadge();
   renderCartResumeBanner();
+  initAppRefresh();
 
   // H4/H6: DBモードだけ、起動時にhistStoreの読み込みと未確定の操作記録の回収を始める（待たない）
   if (DATA_BACKEND === 'db') { dbAdapter.ready().catch(() => {}); getDbToken().catch(() => {}); }
@@ -1813,6 +1834,127 @@ document.addEventListener('DOMContentLoaded', async () => {
   // 起動処理と競合しないよう少し遅らせ、同じ利用者の未確定発注を1件ずつ確認する。
   setTimeout(() => recoverPendingOrders(false), 1500);
 });
+
+/* APP_REFRESH_BEGIN */
+// ホーム画面からでも同じタブで更新する。通常の起動・復帰時は新版を案内するだけ。
+function initAppRefresh() {
+  const button = document.getElementById('app-refresh');
+  const here = new URL(location.href);
+  const arrival = here.searchParams.get('app_reload');
+  if (arrival) {
+    here.searchParams.delete('app_reload');
+    try { history.replaceState(history.state, '', here.href); } catch {}
+    showToast('発注アプリを読み込みました（' + APP_VERSION + '）', 'success');
+  }
+  button.disabled = false;
+  let lastCheck = 0, automatic = null;
+  const minutes = 60000;
+  const isNewer = (a,b) => {
+    const x = a.slice(1,-3).split('.').map(Number), y = b.slice(1,-3).split('.').map(Number);
+    const i = x.findIndex((n,k) => n !== y[k]);
+    return i >= 0 && x[i] > y[i];
+  };
+  function announce(version) {
+    const newer = isNewer(version, APP_VERSION);
+    button.classList.toggle('new-version', newer);
+    button.textContent = newer ? '新版あり' : '↻ 更新';
+    button.setAttribute('aria-label', newer ? '新しい版 ' + version + ' に更新' : '発注アプリを更新');
+  }
+  async function readVersion(url, partial, controller) {
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      // 自動確認は先頭128KBだけ。手動時は毎回別URLで全文を先に取得してから遷移する。
+      const res = await fetch(url.href, {
+        cache: partial ? 'no-store' : 'reload', redirect: 'error', signal: controller.signal,
+        headers: partial ? { Range: 'bytes=0-131071' } : {}
+      });
+      if ((res.status !== 200 && !(partial && res.status === 206)) ||
+          !res.headers.get('content-type')?.includes('text/html')) throw Error('response');
+      const html = await res.text();
+      const version = html.match(/^const APP_VERSION\s*=\s*'(v\d+\.\d+\.\d+-db)'/m)?.[1];
+      if (!version && partial && res.status === 206) return readVersion(url, false, controller);
+      if (!version || !html.includes('id="version-label"') || (!partial && !html.trimEnd().endsWith('</html>'))) throw Error('page');
+      return version;
+    } finally { clearTimeout(timer); }
+  }
+  async function check() {
+    if (document.hidden || !navigator.onLine || automatic || button.disabled || Date.now()-lastCheck < minutes) return;
+    const controller = automatic = new AbortController();
+    lastCheck = Date.now();
+    const url = new URL(here);
+    url.searchParams.set('app_check', String(lastCheck));
+    try {
+      const version = await readVersion(url, true, controller);
+      if (!controller.signal.aborted && !isNewer(APP_VERSION,version)) announce(version);
+    } catch {} // 自動確認の通信失敗で発注作業を妨げない。
+    finally { automatic = null; }
+  }
+  function interrupted() {
+    if (_loadingDepth || cartOutputBusy || webRecordBusy || pacificOutputBusy || satoOxOutputBusy ||
+        _orderOutboxInFlight.size || aiMobile.busy || aiMobile.applying ||
+        document.querySelector('.modal-overlay.open,dialog[open],#ai-mobile-modal:not([hidden])')) {
+      showToast('処理や入力が終わってから更新してください。', 'error');
+      return true;
+    }
+    if (!getAuthSession()) {
+      showToast('ログインの有効期限を確認してください。更新を中止しました。', 'error');
+      return true;
+    }
+    return false;
+  }
+  button.addEventListener('click', async () => {
+    if (button.disabled || interrupted()) return;
+    automatic?.abort();
+    button.disabled = true;
+    const previous = button.textContent;
+    button.textContent = '確認中…';
+    let version;
+    try {
+      const url = new URL(here);
+      url.searchParams.set('app_reload', String(Date.now()));
+      version = await readVersion(url, false, new AbortController());
+      if (isNewer(APP_VERSION,version)) {
+        showToast('配信中の版が古いため、更新しませんでした。しばらくしてからお試しください。','error');
+        return;
+      }
+      if (document.hidden || interrupted()) return;
+      const keep = cartItems.length > 0 && cartOutputFeedback.phase !== 'done';
+      const info = keep ? 'カートの' + cartItems.length + '件と発注先を保持します。' : '';
+      const title = version === APP_VERSION ? '最新版です。もう一度読み込みますか？' : version + ' に更新しますか？';
+      if (!confirm([title,info,'カートに未追加の入力・提案の選択・AI相談はリセットされます。'].filter(Boolean).join('\n'))) return;
+      // saveCart は送信IDをクリアするため使わない。出力完了済みのカートは復活させない。
+      if (keep) {
+        try {
+          const items = JSON.stringify(cartItems);
+          const previousItems = sessionStorage.getItem(SS_CART);
+          if (previousItems !== items) sessionStorage.setItem(SS_CART, items);
+          if (sessionStorage.getItem(SS_CART) !== items || !saveOrderMeta()) {
+            // 明細と発注情報が片方だけ更新されるのを避ける。
+            if (previousItems === null) sessionStorage.removeItem(SS_CART);
+            else if (previousItems !== items) sessionStorage.setItem(SS_CART, previousItems);
+            throw Error('storage');
+          }
+        } catch {
+          showToast('カートを保持できないため、更新を中止しました。','error');
+          return;
+        }
+      }
+      location.replace(url.href);
+    } catch {
+      showToast('最新版を取得できませんでした。通信を確認して、もう一度「更新」を押してください。','error');
+    } finally {
+      button.disabled = false;
+      if (version && !isNewer(APP_VERSION,version)) announce(version);
+      else button.textContent = previous;
+    }
+  });
+  setTimeout(check, 3000);
+  document.addEventListener('visibilitychange', check);
+  window.addEventListener('pageshow', check);
+  window.addEventListener('online', check);
+  setInterval(check, 10 * minutes);
+}
+/* APP_REFRESH_END */
 
 /* ===================================================
    GAS通信基盤
@@ -4511,14 +4653,16 @@ function saveOrderMeta() {
   // 出力の直前に再読み込み・アプリ中断が起きても、同じ保存済み発注を再出力できるよう
   // 発注先情報だけでなく、サーバーが確定した発注Noと送信IDも対で保持する。
   try {
-    sessionStorage.setItem(SS_ORDER, JSON.stringify({
+    const meta = JSON.stringify({
       ...currentOrder,
       savedOrderNo: savedOrderNo || '',
       orderRequestId: orderRequestId || '',
       revisionBaseOrderNo: revisionBaseOrderNo || '',
       savedOrderInactive: savedOrderInactive || null
-    }));
-  } catch(e) {}
+    });
+    sessionStorage.setItem(SS_ORDER, meta);
+    return sessionStorage.getItem(SS_ORDER) === meta;
+  } catch(e) { return false; }
 }
 
 /* ===================================================
