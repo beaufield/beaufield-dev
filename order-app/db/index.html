@@ -1662,7 +1662,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.109.0-db';
+const APP_VERSION    = 'v1.110.0-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -13511,6 +13511,8 @@ if(typeof module!=='undefined')module.exports={orderSupplyRows};
   cursor: pointer;
 }
 #sr-shortage-dialog :is(input,select,label,.result), #shortage-open { display: block; width: 100%; }
+#sr-items article { border-bottom: 1px solid #cdded7; padding: 8px 0; }
+#sr-items .paper { background: #e3f4ec; width: 100%; font-weight: 600; }
 #sr-shortage-dialog .result { text-align: left; overflow-wrap: anywhere; }
 #sr-shortage-dialog :is(button,summary):active, #shortage-open:active { background: #bcebd6; }
 #sr-shortage-dialog :focus-visible, #shortage-open:focus-visible { outline: 3px solid #3079bd; }
@@ -13533,6 +13535,11 @@ if(typeof module!=='undefined')module.exports={orderSupplyRows};
  </aside>
  <p id="sr-message" role="status"></p>
  <section id="sr-listing">
+  <label>表示範囲<select id="sr-scope"><option value="today">今日確認する</option><option value="paper">納品書待ち</option><option value="all">すべて</option></select></label>
+  <details><summary>いつ確認する？</summary>
+   <p>通常は発注日の翌日から数えて3営業日目以降。仕入計上見込みの翌営業日と、着予定から5営業日目（在庫0以下は3営業日目）の早い方で確認します。</p>
+   <p>手入力の着予定は翌営業日、メーカーの再確認日は指定日を優先します。納品書待ちはその明細の残りがすべて届いたときに使います。入荷登録・受付状況は変わりません。</p>
+  </details>
   <label>商品を検索<input id="sr-find" type="search" placeholder="品番・仕入先・商品名"></label>
   <div id="sr-items"></div>
  </section>
@@ -13586,10 +13593,22 @@ function initShortageReview() {
     const query = field('find').value.trim().toLowerCase();
     const results = field('items');
     results.replaceChildren();
-    const sorted = [...data.items].sort((a,b) => (a.due || '9999').localeCompare(b.due || '9999'));
+    const scope = field('scope').value;
+    const waiting = line => !!line.marked_on && line.remaining > 0;
+    const review = item => item.history[0]?.reviewOn;
+    const late = item => item.lines.filter(l => l.initial_due && l.initial_due <= data.businessDate &&
+      (!item.history.length || l.initial_due > item.history[0].recordedOn));
+    const priority = item => review(item) ? 0 : late(item).some(l => l.stock != null && l.stock <= 0) ? 1 : 2;
+    const sorted = data.items.filter(item => scope === 'all' ||
+      (scope === 'paper' ? item.lines.some(waiting) : due(item)))
+      .sort((a,b) => (scope === 'today' ? priority(a)-priority(b) : 0) ||
+        (a.due || '9999').localeCompare(b.due || '9999'));
+    field('scope').options[0].textContent = '今日確認する　' + data.items.filter(due).length + '規格';
+    field('scope').options[1].textContent = '納品書待ち　' + data.items.filter(i => i.lines.some(waiting)).length + '規格';
     for (const item of sorted) {
       const title = item.supplierName + ' ／ ' + item.name + '（' + item.code + '）';
       if (query && !title.toLowerCase().includes(query)) continue;
+      const row = element('article','');
       const button = element('button', title);
       button.type = 'button';
       button.className = 'result';
@@ -13602,9 +13621,35 @@ function initShortageReview() {
         detail(item);
         field('product').focus();
       };
-      results.append(button);
+      row.append(button);
+      if (review(item)) button.append(element('p','メーカー再確認 ' + review(item)));
+      // 同一品番の別発注や次の回答予定を一緒に消さない。
+      const lines = scope === 'paper' ? item.lines.filter(waiting) :
+        scope === 'today' ? (review(item) ? [] : late(item)) :
+        item.lines.filter(l => l.remaining > 0 && l.matched);
+      for (const l of lines) {
+        if (scope === 'today') {
+          const reason = l.promised ? '指定の着予定を超過' :
+            l.posting_due && l.posting_due < data.businessDate ? '計上見込み日を超過' :
+            l.stock != null && l.stock <= 0 ? '在庫0以下・着予定から3営業日以上' : '着予定から5営業日以上';
+          row.append(element('strong',reason));
+        }
+        row.append(element('p', (l.order_date || '') + ' 発注 ' + l.order_no + '（行' + l.line_no + '）' +
+          ' ／ ' + (waiting(l) ? '納品書待ち ' + l.marked_on : '未入荷') + ' ' + l.remaining +
+          ' ／ 在庫 ' + (l.stock ?? '不明') + ' ／ ' + (l.promised ? '指定着予定 ' : '着予定 ') + (l.expected || '未定') +
+          (!l.promised && l.posting_due ? ' ／ 計上見込み ' + l.posting_due : '')));
+        if (!data.canEdit || !Object.hasOwn(l,'marked_on')) continue;
+        const action = element('button',waiting(l) ? '納品書待ちを取り消す' : '入荷済み・納品書待ち');
+        action.className = 'paper';
+        action.type = 'button';
+        action.onclick = () => submit(action,{kind:'paper',order:l.order_no,line:l.line_no,
+          source:l.source_at,waiting:!waiting(l)},item);
+        row.append(action);
+      }
+      results.append(row);
     }
-    if (!results.childElementCount) results.textContent = '該当する商品はありません。';
+    if (!results.childElementCount) results.textContent = !query && scope === 'today'
+      ? '今日確認する商品はありません。' : 'この表示範囲に該当する商品はありません。';
   }
 
   function detail(item) {
@@ -13622,7 +13667,9 @@ function initShortageReview() {
     field('retry').hidden = !data.canEdit || !['error','hold'].includes(sync?.status);
     field('lines').replaceChildren();
     for (const line of item.lines) {
-      const box = element('div', '発注 ' + line.order_no + ' ／ 未入荷 ' + line.remaining +
+      const box = element('div', (line.order_date || '') + ' 発注 ' + line.order_no +
+        (line.marked_on ? ' ／ 納品書待ち ' : ' ／ 未入荷 ') + line.remaining +
+        (line.initial_due ? ' ／ 確認日 ' + line.initial_due : '') +
         ' ／ 着予定 ' + (line.expected || '未定') + (line.matched ? '' : '（照合保留）'));
       box.className = 'lineslot';
       if (data.canEdit && line.remaining > 0) {
@@ -13677,9 +13724,9 @@ function initShortageReview() {
     message.textContent = '';
   }
 
-  async function submit(button, values) {
-    if (busy || !current || !data.canEdit) return;
-    const item = current;
+  async function submit(button, values, item = current) {
+    if (busy || !item || !data.canEdit) return;
+    const paper = values.kind === 'paper';
     const payload = {...values, supplier:item.supplier, code:item.code, revision:item.revision};
     const label = button.textContent;
     busy = true;
@@ -13688,7 +13735,7 @@ function initShortageReview() {
     controls.forEach(control => control.disabled = true);
     let saved = false;
     try {
-      const result = await dbRpc('save_shortage_review',payload,{write:true});
+      const result = await dbRpc(paper ? 'set_shortage_paper_wait' : 'save_shortage_review',payload,{write:true});
       if (!result?.success) {
         const reason = result?.error || result?.code;
         if (reason === 'CONFLICT') throw Error('別の更新があります。閉じて最新の内容を確認してください。');
@@ -13697,7 +13744,12 @@ function initShortageReview() {
         throw Error('保存結果を確認できません。同じ内容で再試行できます。');
       }
       saved = true;
-      await reload(item);
+      await reload(paper ? null : item);
+      if (paper) {
+        message.textContent = item.name + (values.waiting ? ' を納品書待ちにしました。「納品書待ち」から取り消せます。' : ' の納品書待ちを取り消しました。');
+        dialog.scrollTop = 0;
+        return;
+      }
       message.textContent = item.name + '　' + (values.kind === 'retry' ? '再試行を受け付けました。' :
         values.kind === 'arrival' ? '着予定を保存しました。' : names[values.answer] + 'を保存しました。');
       dialog.scrollTop = 0;
@@ -13723,6 +13775,7 @@ function initShortageReview() {
   };
   field('answer').onchange = () => field('reply-date-label').hidden = field('answer').value === 'resume';
   field('retry').onclick = () => submit(field('retry'),{kind:'retry'});
+  field('scope').onchange = list;
   field('find').oninput = list;
   field('to-list').onclick = showList;
   field('close-panel').onclick = () => dialog.close();
@@ -13730,6 +13783,8 @@ function initShortageReview() {
   open.onclick = async () => {
     if (busy) return;
     showList();
+    field('scope').value = 'today';
+    field('find').value = '';
     field('items').textContent = '読み込み中…';
     field('find').disabled = true;
     dialog.showModal();
