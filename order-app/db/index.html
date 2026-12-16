@@ -1662,7 +1662,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.110.0-db';
+const APP_VERSION    = 'v1.110.1-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -13511,6 +13511,8 @@ if(typeof module!=='undefined')module.exports={orderSupplyRows};
   cursor: pointer;
 }
 #sr-shortage-dialog :is(input,select,label,.result), #shortage-open { display: block; width: 100%; }
+#sr-shortage-dialog .sr-qty { display:flex; flex-wrap:wrap; gap:4px 16px; padding:8px 10px; margin:6px 0; border-radius:8px; background:#edf6f2; color:#15483b; font-size:16px; }
+#sr-shortage-dialog .sr-qty strong { white-space:nowrap; }
 #sr-items article { border-bottom: 1px solid #cdded7; padding: 8px 0; }
 #sr-items .paper { background: #e3f4ec; width: 100%; font-weight: 600; }
 #sr-shortage-dialog .result { text-align: left; overflow-wrap: anywhere; }
@@ -13584,6 +13586,48 @@ function initShortageReview() {
     return node;
   }
 
+  // 発注控えは行番号順。表示付近の発注だけ取得し、同じ伝票への問い合わせをまとめる。
+  const orders = new Map();
+  const observer = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
+    for (const entry of entries) if (entry.isIntersecting) {
+      observer.unobserve(entry.target);
+      entry.target.loadQty();
+    }
+  }, {root:dialog, rootMargin:'200px'}) : null;
+
+  function quantities(line) {
+    const group = element('div','');
+    group.className = 'sr-qty';
+    const ordered = element('strong','発注数 確認中…');
+    const rest = line.marked_on ? '納品書待ち ' : '未入荷 ';
+    const remaining = element('strong',rest + line.remaining);
+    group.append(ordered,remaining);
+    group.loadQty = async () => {
+      const orderNo = line.order_no;
+      try {
+        if (!orders.has(orderNo)) orders.set(orderNo,dbRpc('get_order_detail',{orderNo}));
+        const result = await orders.get(orderNo);
+        if (!result?.success) throw Error();
+        const item = result.items?.[line.line_no - 1];
+        // 別の行や未入荷数を元の発注数として代用しない。
+        if (!item || !line.code || lotCode(item.code) !== lotCode(line.code) ||
+            !Number.isFinite(Number(item.qty)) || Number(item.qty) <= 0 || Number(item.qty) < line.remaining) {
+          ordered.textContent = '発注数 照合不可';
+          return;
+        }
+        const unit = String(item.unit || '').trim();
+        ordered.textContent = '発注数 ' + Number(item.qty).toLocaleString('ja-JP') + unit;
+        remaining.textContent = rest + line.remaining + unit;
+      } catch {
+        orders.delete(orderNo);
+        ordered.textContent = '発注数 取得失敗';
+      }
+    };
+    if (observer) observer.observe(group);
+    else if (dialog.open) group.loadQty();
+    return group;
+  }
+
   function due(item) {
     return item.due && item.due <= data.businessDate;
   }
@@ -13593,6 +13637,7 @@ function initShortageReview() {
     const query = field('find').value.trim().toLowerCase();
     const results = field('items');
     results.replaceChildren();
+    observer?.disconnect();
     const scope = field('scope').value;
     const waiting = line => !!line.marked_on && line.remaining > 0;
     const review = item => item.history[0]?.reviewOn;
@@ -13634,9 +13679,8 @@ function initShortageReview() {
             l.stock != null && l.stock <= 0 ? '在庫0以下・着予定から3営業日以上' : '着予定から5営業日以上';
           row.append(element('strong',reason));
         }
-        row.append(element('p', (l.order_date || '') + ' 発注 ' + l.order_no + '（行' + l.line_no + '）' +
-          ' ／ ' + (waiting(l) ? '納品書待ち ' + l.marked_on : '未入荷') + ' ' + l.remaining +
-          ' ／ 在庫 ' + (l.stock ?? '不明') + ' ／ ' + (l.promised ? '指定着予定 ' : '着予定 ') + (l.expected || '未定') +
+        row.append(element('p', (l.order_date || '') + ' 発注 ' + l.order_no + '（行' + l.line_no + '）'),
+          quantities(l), element('p','在庫 ' + (l.stock ?? '不明') + ' ／ ' + (l.promised ? '指定着予定 ' : '着予定 ') + (l.expected || '未定') +
           (!l.promised && l.posting_due ? ' ／ 計上見込み ' + l.posting_due : '')));
         if (!data.canEdit || !Object.hasOwn(l,'marked_on')) continue;
         const action = element('button',waiting(l) ? '納品書待ちを取り消す' : '入荷済み・納品書待ち');
@@ -13665,13 +13709,15 @@ function initShortageReview() {
       ? 'Bモール　' + statuses[sync.status] + ' ／ ' + sync.message + ' ／ 自社在庫 ' + (sync.qty ?? '未確認')
       : 'Bモール連携対象外。回答は社内で共有します。';
     field('retry').hidden = !data.canEdit || !['error','hold'].includes(sync?.status);
+    for (const old of field('lines').querySelectorAll('.sr-qty')) observer?.unobserve(old);
     field('lines').replaceChildren();
     for (const line of item.lines) {
       const box = element('div', (line.order_date || '') + ' 発注 ' + line.order_no +
-        (line.marked_on ? ' ／ 納品書待ち ' : ' ／ 未入荷 ') + line.remaining +
+        '（行' + line.line_no + '）' +
         (line.initial_due ? ' ／ 確認日 ' + line.initial_due : '') +
         ' ／ 着予定 ' + (line.expected || '未定') + (line.matched ? '' : '（照合保留）'));
       box.className = 'lineslot';
+      box.append(quantities(line));
       if (data.canEdit && line.remaining > 0) {
         const input = document.createElement('input');
         input.type = 'date';
@@ -13783,6 +13829,7 @@ function initShortageReview() {
   open.onclick = async () => {
     if (busy) return;
     showList();
+    orders.clear();
     field('scope').value = 'today';
     field('find').value = '';
     field('items').textContent = '読み込み中…';
