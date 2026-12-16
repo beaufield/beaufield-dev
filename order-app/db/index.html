@@ -1662,7 +1662,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.110.1-db';
+const APP_VERSION    = 'v1.111.0-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -6818,7 +6818,10 @@ async function toggleHistoryDetail(el, orderNo) {
     detailDiv.style.display = 'none'; return;
   }
   detailDiv.style.display = 'block';
-  if (!detailDiv.querySelector('.spinner')) return;
+  if (!detailDiv.querySelector('.spinner')) {
+    if (DATA_BACKEND==='db' && historyDetailCache[orderNo]) renderHistoryAdjustments(detailDiv,orderNo,historyDetailCache[orderNo]);
+    return;
+  }
 
   try {
     const res = await getHistoryDetail_(orderNo);
@@ -6830,13 +6833,15 @@ async function toggleHistoryDetail(el, orderNo) {
           <span style="flex:1;min-width:0">${item.isHandwritten ? '<span class="badge-hw">※</span> ' : ''}${escHtml(item.name)}</span>
           <span style="font-weight:700;white-space:nowrap">${item.qty}${escHtml(item.unit || '')}</span>
         </div>
-        ${item.memo ? `<div style="font-size:12px;color:var(--text-light);padding:2px 0 4px 0">　📝 ${escHtml(item.memo)}</div>` : ''}`
+        ${item.memo ? `<div style="font-size:12px;color:var(--text-light);padding:2px 0 4px 0">　📝 ${escHtml(item.memo)}</div>` : ''}
+        <div class="oa-history oa-actions"></div>`
       ).join('');
 
       const orderInfo2 = getHistoryOrderInfo(orderNo);
       const btnsHtml   = buildHistReOutputBtns(orderNo, orderInfo2 ? orderInfo2.supplierCode : '');
 
       detailDiv.innerHTML = itemsHtml + btnsHtml;
+      if (DATA_BACKEND==='db') renderHistoryAdjustments(detailDiv,orderNo,res.items);
     } else {
       detailDiv.innerHTML = '<div style="font-size:13px;color:var(--text-light)">明細データがありません</div>';
     }
@@ -13530,6 +13535,32 @@ if(typeof module!=='undefined')module.exports={orderSupplyRows};
 #sr-shortage-dialog #sr-message { color: #794500; position: sticky; top: 0; z-index: 1; }
 </style>
 
+<style>
+#oa-dialog { width:min(92vw,440px); max-height:88dvh; padding:18px; color:#17332d; border:0; border-radius:16px; overflow:auto; }
+#oa-dialog::backdrop { background:#132f3866 }
+#oa-dialog [hidden] { display:none!important }
+#oa-dialog h2 {font-size:19px;margin:0 0 12px}
+#oa-dialog p,.oa-actions { font-size:14px;line-height:1.6;overflow-wrap:anywhere }
+#oa-dialog input { width:100%; font-size:22px; padding:9px; border:1px solid #709589; border-radius:8px }
+#oa-after {background:#e3f4ec;padding:10px;border-radius:8px;font-weight:bold}
+#oa-dialog button,.oa-actions button { min-height:44px;padding:8px;border-radius:9px;font-size:15px;cursor:pointer;border:1px solid #78988e;background:white;color:#195947 }
+#oa-dialog button {width:100%;margin:4px 0}
+#oa-dialog #oa-save { background:#165748;color:white }
+#oa-dialog button:disabled {opacity:.5}
+.oa-actions {display:flex;gap:6px;flex-wrap:wrap}
+.oa-actions button {flex:1 1 auto}
+.oa-actions details,.oa-actions>p {width:100%;margin:4px 0}
+.oa-actions:not(:empty) { margin:6px 0 12px }
+</style>
+<dialog id="oa-dialog" aria-labelledby="oa-title">
+ <h2 id="oa-title"></h2>
+ <strong id="oa-item"></strong><p id="oa-order"></p><p id="oa-before"></p>
+ <label id="oa-entry">訂正後の発注数（<span id="oa-unit"></span>）<input type="number" inputmode="numeric" step="1" id="oa-qty"></label>
+ <p id="oa-after" aria-live="polite"></p>
+ <p>仕入先と数量が確定した場合のみ保存してください。確定後は数量を増やせません。仕入先への連絡や在庫の変更は行いません。元の発注書は残り、再出力も当初の数量です。提案・AIは次の分析で再計算します。</p>
+ <p id="oa-status" role="status"></p>
+ <button type="button" id="oa-save"></button><button type="button" id="oa-back">変更せず戻る</button>
+</dialog>
 <dialog id="sr-shortage-dialog" aria-labelledby="sr-shortage-title">
  <header class="panel-head"><h2 id="sr-shortage-title">メーカー欠品の確認</h2><button id="sr-close-panel" type="button">閉じる</button></header>
  <aside class="panel-controls">
@@ -13565,6 +13596,134 @@ if(typeof module!=='undefined')module.exports={orderSupplyRows};
 
 <script>
 // 発注画面の認証と通信を共有し、回答の保存と店舗への反映を区別する。
+// 発注伝票は保存時のまま。履歴と欠品一覧で同じ調整操作を使う。
+let refreshAdjustedShortage = async () => {};
+function adjustmentControls(host, row, canEdit, showHistory=false) {
+  host.replaceChildren();
+  const unit = row.unit || '';
+  if (row.history?.length) {
+    const note = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = '当初 ' + row.original + unit + ' → 調整後 ' + row.qty + unit + '　変更履歴';
+    note.append(summary);
+    for (const h of row.history) {
+      const line = document.createElement('p');
+      line.textContent = h.at + '　' + h.by + ' ／ ' + (h.kind==='cancel'?'残りをキャンセル':'発注数訂正') +
+        '　' + h.before + ' → ' + h.after + unit + '（照合済み ' + h.received + unit + '）';
+      note.append(line);
+    }
+    host.append(note);
+  }
+  if (showHistory && row.remaining != null && row.eligible) {
+    const count = document.createElement('p');
+    count.textContent = '入荷済み ' + (row.qty-row.remaining) + unit + '　未入荷 ' + row.remaining + unit;
+    host.append(count);
+  }
+  if (canEdit && !row.eligible && row.remaining>0) {
+    const note=document.createElement('p');
+    note.textContent='数量調整には直近24時間の照合済み明細が必要です。納品書待ちの明細は先に解除してください。';
+    host.append(note);
+  }
+  if (!canEdit || !row.eligible) return;
+  for (const [kind,label] of [['correct','発注数を訂正'],['cancel','残りをキャンセル']]) {
+    if (kind==='correct' && row.qty<=1) continue;
+    const button = document.createElement('button');
+    button.type='button';
+    button.textContent=label;
+    button.onclick=e=>{e.stopPropagation();openOrderAdjustment(row,kind);};
+    host.append(button);
+  }
+}
+
+async function renderHistoryAdjustments(detail,orderNo,items) {
+  detail.dataset.adjustOrder=orderNo;
+  const targets = [...detail.querySelectorAll('.oa-history')];
+  if (!targets.length) return;
+  try {
+    const info = await dbRpc('get_order_adjustments',{order:orderNo});
+    if (detail.dataset.adjustOrder!==orderNo) return;
+    if (!info?.success) throw Error();
+    for (const row of info.lines) {
+      const item=items[row.line-1],host=targets[row.line-1];
+      if (!host || !item || lotCode(item.code)!==row.code || Number(item.qty)!==row.original) continue;
+      host.onclick=e=>e.stopPropagation();
+      adjustmentControls(host,row,info.canEdit,true);
+    }
+  } catch {
+    targets[0].textContent='数量調整の取得に失敗しました。履歴を開き直してください。';
+  }
+}
+
+function openOrderAdjustment(row,kind) {
+  const panel=document.getElementById('oa-dialog');
+  if (panel.open) return;
+  const field=id=>document.getElementById('oa-'+id);
+  const cancel=kind==='cancel',received=row.qty-row.remaining,unit=row.unit||'';
+  const qty=field('qty'),save=field('save'),back=field('back'),status=field('status');
+  let busy=false,last=null;
+  field('title').textContent=cancel?'残りの入荷をキャンセル':'発注数を訂正';
+  field('item').textContent=row.name+'（'+row.code+'）';
+  field('order').textContent=row.order+'　行'+row.line+' ／ 仕入実績 '+new Date(row.source).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'});
+  field('before').textContent='発注数 '+row.qty+unit+'　入荷済み '+received+unit+'　未入荷 '+row.remaining+unit;
+  field('entry').hidden=cancel;
+  field('unit').textContent=unit;
+  qty.min=String(Math.max(1,received));qty.max=String(row.qty-1);
+  qty.value=received>0?String(received):'';
+  save.textContent=cancel?'残り'+row.remaining+unit+'のキャンセルを確定':'訂正を確定する';
+  status.textContent='';
+  const update=()=>{
+    const value=cancel?received:Number(qty.value);
+    save.disabled=busy||!Number.isSafeInteger(value)||value<received||value>=row.qty||(!cancel&&value<1);
+    field('after').textContent=save.disabled?'訂正後の数量は '+qty.min+'〜'+qty.max+unit+' で入力してください。':
+      '調整後 '+value+unit+'　未入荷 '+(value-received)+unit+(value===received?'（完納扱い）':'');
+  };
+  qty.oninput=update;update();
+  back.disabled=qty.disabled=false;
+  back.onclick=()=>panel.close();
+  panel.oncancel=e=>{if(busy)e.preventDefault();};
+  save.onclick=async()=>{
+    if (busy || save.disabled) return;
+    const target=cancel?received:Number(qty.value);
+    if (!last || last.qty!==target) last={order:row.order,line:row.line,code:row.code,kind,
+      qty:target,before:row.qty,remaining:row.remaining,source:row.source,revision:row.revision,op:crypto.randomUUID()};
+    busy=true;
+    back.disabled=save.disabled=qty.disabled=true;
+    status.textContent='保存中…';
+    let saved=false;
+    try {
+      const res=await dbRpc('save_order_adjustment',last,{write:true});
+      if (!res?.success) {
+        const reason=res?.error||res?.code;
+        status.textContent=reason==='CONFLICT'?'入荷情報が更新されています。閉じて一覧を開き直してください。':
+          reason==='FORBIDDEN'?'仕入担当だけが調整できます。':reason==='WRITES_CLOSED'?'現在は保存できません。':
+          reason==='INPUT_INVALID'?'数量を確認してください。':'保存を確認できません。同じ内容で再試行できます。';
+        return;
+      }
+      saved=true;
+      panel.close();
+      if (typeof proposalsLoaded!=='undefined') {
+        proposalsLoaded=false;
+        aiMobile.candidate=null;
+        _writeOrderedLocal(_readOrderedLocal().filter(x=>x.orderNo!==row.order||lotCode(x.code)!==row.code));
+      }
+      const message=(cancel?'残りをキャンセルしました。':'発注数を訂正しました。')+' 未入荷 '+res.remaining+unit;
+      await refreshAdjustedShortage(message);
+      if (!document.getElementById('sr-shortage-dialog').open) showToast(message,'success');
+    } catch {
+      if (saved) {
+        const warn='保存済みです。閉じて最新の情報を再取得してください。';
+        if (document.getElementById('sr-shortage-dialog').open) document.getElementById('sr-message').textContent=warn;
+        else showToast(warn,'error');
+      }
+      else status.textContent='通信を確認して同じ内容で再試行してください。';
+    } finally {
+      busy=false;
+      if (!saved) {back.disabled=qty.disabled=false; update();}
+    }
+  };
+  panel.showModal();
+  back.focus();
+}
 function initShortageReview() {
   const field = id => document.getElementById('sr-' + id);
   const card = document.getElementById('shortage-card');
@@ -13602,13 +13761,17 @@ function initShortageReview() {
     const rest = line.marked_on ? '納品書待ち ' : '未入荷 ';
     const remaining = element('strong',rest + line.remaining);
     group.append(ordered,remaining);
+    const actions=element('div','');
+    actions.className='oa-actions';
+    const wrap=element('div','');
+    wrap.append(group,actions);
     group.loadQty = async () => {
       const orderNo = line.order_no;
       try {
-        if (!orders.has(orderNo)) orders.set(orderNo,dbRpc('get_order_detail',{orderNo}));
+        if (!orders.has(orderNo)) orders.set(orderNo,dbRpc('get_order_adjustments',{order:orderNo}));
         const result = await orders.get(orderNo);
         if (!result?.success) throw Error();
-        const item = result.items?.[line.line_no - 1];
+        const item = result.lines?.find(x=>x.line===line.line_no && x.order===orderNo);
         // 別の行や未入荷数を元の発注数として代用しない。
         if (!item || !line.code || lotCode(item.code) !== lotCode(line.code) ||
             !Number.isFinite(Number(item.qty)) || Number(item.qty) <= 0 || Number(item.qty) < line.remaining) {
@@ -13618,6 +13781,12 @@ function initShortageReview() {
         const unit = String(item.unit || '').trim();
         ordered.textContent = '発注数 ' + Number(item.qty).toLocaleString('ja-JP') + unit;
         remaining.textContent = rest + line.remaining + unit;
+        if (item.remaining!==line.remaining || item.source!==line.source_at) {
+          ordered.textContent='照合情報が変わりました。再読込してください';
+          remaining.textContent='';
+          return;
+        }
+        adjustmentControls(actions,item,result.canEdit && !line.marked_on);
       } catch {
         orders.delete(orderNo);
         ordered.textContent = '発注数 取得失敗';
@@ -13625,7 +13794,7 @@ function initShortageReview() {
     };
     if (observer) observer.observe(group);
     else if (dialog.open) group.loadQty();
-    return group;
+    return wrap;
   }
 
   function due(item) {
@@ -13747,6 +13916,7 @@ function initShortageReview() {
   async function reload(item) {
     const result = await dbRpc('get_shortage_review',{});
     if (!result?.success) throw Error('一覧を取得できません。権限と通信を確認してください。');
+    orders.clear();
     data = result;
     card.hidden = false;
     open.textContent = '今日確認する　' + data.items.filter(due).length + '規格';
@@ -13822,6 +13992,18 @@ function initShortageReview() {
   field('answer').onchange = () => field('reply-date-label').hidden = field('answer').value === 'resume';
   field('retry').onclick = () => submit(field('retry'),{kind:'retry'});
   field('scope').onchange = list;
+  refreshAdjustedShortage = async text => {
+    const opened=dialog.open;
+    if (opened) {
+      showList();
+      field('items').textContent='最新の明細を取得中…';
+    }
+    await Promise.all([reload(), ...[...document.querySelectorAll('.history-detail')].map(div=>{
+      const order=div.dataset.adjustOrder;
+      if(order && div.style.display!=='none' && historyDetailCache[order]) return renderHistoryAdjustments(div,order,historyDetailCache[order]);
+    })]);
+    if (opened) { message.textContent=text; dialog.scrollTop=0; }
+  };
   field('find').oninput = list;
   field('to-list').onclick = showList;
   field('close-panel').onclick = () => dialog.close();
