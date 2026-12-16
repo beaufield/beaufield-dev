@@ -67,23 +67,68 @@
       border-top: 2px solid var(--primary);
       z-index: 100;
     }
+    /* 下部メニューは選択中の一枠だけを明るくし、件数はアイコンの色調変更から独立させる。 */
     .nav-item {
+      position: relative;
       flex: 1;
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      padding: 8px 0;
+      padding: 8px 0 5px;
       cursor: pointer;
-      color: #8E8E93;
-      font-size: 10px;
-      gap: 3px;
+      color: #C4C4C9;
+      font-size: 11px;
+      line-height: 14px;
+      gap: 2px;
       min-height: 56px;
-      transition: color 0.2s;
+      border-radius: 13px;
       -webkit-tap-highlight-color: transparent;
     }
-    .nav-item.active { color: var(--primary); }
-    .nav-icon { font-size: 22px; }
+    .nav-icon {
+      font-size: 22px;
+      line-height: 27px;
+      filter: grayscale(1);
+      opacity: .8;
+    }
+    .nav-item.active {
+      background: #FFE3A6;
+      box-shadow: inset 0 0 0 3px var(--header-bg);
+      color: #211B12;
+      font-weight: 800;
+      font-size: 12px;
+    }
+    .nav-item.active .nav-icon {
+      filter: none;
+      opacity: 1;
+      transform: scale(1.1);
+    }
+    /* バッジの表示中だけアイコン上端の右側を空ける。 */
+    .nav-item:has(.nav-count:not([style*="none"])) .nav-icon {
+      position: relative;
+      right: 5px;
+      top: 2px;
+    }
+    #nav-order.active .nav-icon { filter: brightness(.68) saturate(1.6); }
+    .nav-count {
+      position: absolute;
+      top: 1px;
+      right: 1px;
+      min-width: 16px;
+      padding: 0 3px;
+      border-radius: 10px;
+      background: #C52F32;
+      color: #fff;
+      font: bold 10px/14px -apple-system, BlinkMacSystemFont, sans-serif;
+      text-align: center;
+      box-shadow: 0 0 0 1px var(--header-bg);
+    }
+    @media (max-width: 350px) {
+      .nav-count { font-size: 9px; line-height: 12px; right: 0; }
+      .nav-item:has(.nav-count:not([style*="none"])) .nav-icon { right: 7px; }
+    }
+    #cart-badge-count { background: var(--primary); color: #211B12; }
+    .nav-item.active .nav-count { box-shadow: 0 0 0 1px #FFE3A6; }
 
     .screen { display: none; padding: 12px 14px; }
     .screen.active { display: block; flex: 1 1 0; min-height: 0; overflow: auto; overscroll-behavior-y: contain; }
@@ -1353,24 +1398,24 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 
 <!-- ボトムナビ -->
 <nav class="bottom-nav">
-  <div class="nav-item active" id="nav-order" onclick="switchScreen('order')" style="position:relative">
+  <div class="nav-item active" id="nav-order" aria-current="page" onclick="switchScreen('order')">
     <span class="nav-icon">🛒</span><span>発注</span>
-    <span id="cart-badge-count" style="display:none;position:absolute;top:6px;right:6px;background:var(--primary);color:#fff;font-size:10px;font-weight:bold;border-radius:10px;padding:1px 5px;min-width:16px;text-align:center;line-height:1.4"></span>
+    <span id="cart-badge-count" class="nav-count" style="display:none"></span>
   </div>
-  <div class="nav-item" id="nav-proposal" onclick="switchScreen('proposal')" style="position:relative">
+  <div class="nav-item" id="nav-proposal" onclick="switchScreen('proposal')">
     <span class="nav-icon">💡</span><span>提案</span>
-    <span id="prop-badge-count" style="display:none;position:absolute;top:6px;right:6px;background:var(--danger);color:#fff;font-size:10px;font-weight:bold;border-radius:10px;padding:1px 5px;min-width:16px;text-align:center;line-height:1.4"></span>
+    <span id="prop-badge-count" class="nav-count" style="display:none"></span>
   </div>
   <div class="nav-item" id="nav-history" onclick="switchScreen('history')">
     <span class="nav-icon">📋</span><span>履歴</span>
   </div>
-  <div class="nav-item" id="nav-inventory" onclick="switchScreen('inventory')" style="position:relative">
+  <div class="nav-item" id="nav-inventory" onclick="switchScreen('inventory')">
     <span class="nav-icon">📦</span><span>在庫</span>
-    <span id="inv-alert-badge" style="display:none;position:absolute;top:6px;right:6px;background:var(--danger);color:#fff;font-size:10px;font-weight:bold;border-radius:10px;padding:1px 5px;min-width:16px;text-align:center;line-height:1.4"></span>
+    <span id="inv-alert-badge" class="nav-count" style="display:none"></span>
   </div>
-  <div class="nav-item" id="nav-dead" onclick="switchScreen('dead')" style="position:relative">
+  <div class="nav-item" id="nav-dead" onclick="switchScreen('dead')">
     <span class="nav-icon">🧹</span><span>整理</span>
-    <span id="dead-badge-count" style="display:none;position:absolute;top:6px;right:6px;background:var(--danger);color:#fff;font-size:10px;font-weight:bold;border-radius:10px;padding:1px 5px;min-width:16px;text-align:center;line-height:1.4"></span>
+    <span id="dead-badge-count" class="nav-count" style="display:none"></span>
   </div>
   <div class="nav-item" id="nav-settings" onclick="switchScreen('settings')">
     <span class="nav-icon">⚙️</span><span>設定</span>
@@ -1597,7 +1642,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.108.0-db';
+const APP_VERSION    = 'v1.108.1-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -3786,8 +3831,12 @@ function updateInventoryBadge() {
    画面切替
 =================================================== */
 function switchScreen(name) {
-  document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
-  document.getElementById('nav-' + name).classList.add('active');
+  document.querySelectorAll('.bottom-nav .nav-item').forEach(item => {
+    const active = item.id === 'nav-' + name;
+    item.classList.toggle('active', active);
+    if (active) item.setAttribute('aria-current', 'page');
+    else item.removeAttribute('aria-current');
+  });
   document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
   document.getElementById('screen-' + name).classList.add('active');
   currentScreen = name;
