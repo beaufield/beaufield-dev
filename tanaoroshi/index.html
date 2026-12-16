@@ -7,7 +7,7 @@
 <meta name="robots" content="noindex">
 <title>棚卸し</title>
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" integrity="sha384-c9d8RFSL+u3exBOJ4Yp3HUJXS4znl9f+z66d1y54ig+ea249SpqR+w1wyvXz/lk+" crossorigin="anonymous" defer></script>
-<script src="core.js?rev=11f1bda8bbbd"></script>
+<script src="core.js?rev=3a0ac6d8b30b"></script>
 <style>
   :root {
     --primary: #C9A96E; --primary-dark: #A87C3E; --header-bg: #1C1C1E;
@@ -275,7 +275,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.13.0';
+const APP_VERSION = 'v0.14.0';
 const DISCONTINUE_REQUEST = '廃番変更依頼';
 const requestsDiscontinue = e => e.kind === 'item' && e.qty === 0 && (e.memo || '').split('\n').includes(DISCONTINUE_REQUEST);
 const C = window.StCore;
@@ -545,6 +545,8 @@ async function rpc(name, p, opt) {
   }
 }
 const ERR_TEXT = {
+  CHECK_TEAM:'全員の送信状況を確認してください。', SYNC_PENDING:'送信状況が変わりました。最新の状態を確認してください。',
+  MASTER_CHANGED:'商品マスターが更新されました。開始画面を開き直して対象を確認してください。',
   SESSION_INVALID: 'ログインの確認ができませんでした', FORBIDDEN: 'この操作は管理者だけができます',
   NOT_FOUND: '見つかりません', SESSION_NOT_COUNTING: 'この棚卸しは実施中ではありません', BAD_REQUEST: '入力に誤りがあります',
   ALREADY_ACTIVE: '実施中の棚卸しが既にあります', NO_SHELVES: '棚を1つ以上選んでください', UNKNOWN_SHELF: '存在しない棚が含まれています',
@@ -584,6 +586,7 @@ async function loadWhoami() {
   if (!r.success) throw new AuthError(r.error);
   if (r.employeeVersion !== 1 || r.optionalTier !== true) throw new Error('EMPLOYEE_SCHEMA_REQUIRED');
   S.me = { userId: r.userId, name: r.name, role: r.role };
+  S.teamReady = r.teamReady === true;
   S.productInfo = r.productInfo;
   return r.active;
 }
@@ -591,15 +594,19 @@ async function loadWhoami() {
 // offline=true: 通信せず、端末に残っている写しだけで開く（電波の無い場所で開き直したとき）
 async function loadSession(active, offline) {
   if (!offline) kvPut('boot', { userId: S.bf.user_id, me: S.me, productInfo: S.productInfo, employeeVersion: 1, optionalTier: true, active: active || null }).catch(() => {});
-  if (!active) { S.session = null; S.index = null; S.server = new Map(); S.seq = 0; rebuildView(); return; }
+  if (!active) { S.itemVersion=null; S.sent=[]; S.employee={assignments:[],reviews:[],conflicts:[],recounts:[],users:[],sync:[]}; S.session = null; S.index = null; S.server = new Map(); S.seq = 0; rebuildView(); return; }
   const cachedItems = await kvGet('items').catch(() => null);
   const cachedState = await kvGet('state').catch(() => null);
+  if (sid()!==active.sessionId) {
+    S.employee={assignments:[],reviews:[],conflicts:[],recounts:[],users:[],sync:[]};
+    S.itemVersion=null; S.index=null; S.shelves=[]; S.sent=[]; EMP.draft=null;
+  }
   S.session = active;
   let haveCache = false;
   if (cachedItems && cachedItems.sessionId === active.sessionId && cachedItems.role === S.me.role) {
     S.index = C.buildItems(cachedItems.items); S.shelves = parseShelves(cachedItems.shelves); haveCache = true;
   }
-  if (cachedState && cachedState.sessionId === active.sessionId) {
+  if (cachedState && cachedState.sessionId === active.sessionId && cachedState.actor===S.me.userId && cachedState.role===S.me.role) {
     S.server = new Map(cachedState.entries.map(e => [e.id, e])); S.seq = cachedState.seq; S.users = cachedState.users || {}; S.employee = cachedState.employee || S.employee; S.lastSyncAt = cachedState.lastSyncAt || '';
   } else { S.server = new Map(); S.seq = 0; }
   rebuildView();
@@ -619,6 +626,7 @@ async function loadSession(active, offline) {
     await fetchItems().catch(() => {});
   } else await fetchItems();
   await fetchState(S.seq === 0);
+  scheduleSync();
 }
 let stateReadQueue = Promise.resolve(), waitingRead = null;
 function fetchState(full) {
@@ -663,7 +671,7 @@ async function readState(s0, full) {
   }
   S.employee = r.employee || S.employee; S.lastSyncAt = new Date().toISOString(); S.offline = false;
   S.session = r.session; S.shelves = mergeShelves(r.shelves);
-  kvPut('state', { sessionId: s0, seq: S.seq, users: S.users, employee: S.employee, lastSyncAt: S.lastSyncAt, entries: [...S.server.values()] }).catch(() => {});
+  kvPut('state', { sessionId: s0, actor:S.me.userId, role:S.me.role, seq: S.seq, users: S.users, employee: S.employee, lastSyncAt: S.lastSyncAt, entries: [...S.server.values()] }).catch(() => {});
   rebuildView();
   if (r.session.status !== 'counting') return true;
   renderLight();
@@ -691,6 +699,7 @@ async function addOp(op, keepInput = false) {
     return false;
   }
   S.ops.push(op);
+  scheduleSync();
   rebuildView();
   renderBand();
   flush();
@@ -723,6 +732,7 @@ async function removeOps(ops, rejectedWith) {
     S.sent.push(...ops);  // サーバーは受け取った。次の取得で反映されるまで表示に重ねる
   }
   S.ops = S.ops.filter(o => !keys.has(o.k));
+  scheduleSync();
   renderSaveReceipt();
 }
 async function flush() {
@@ -858,7 +868,7 @@ function showAuthProblem() {
 function shelfStats(shelf) { return C.shelfProgress(S.index, S.view, shelf); }
 function totals() {
   let total = 0, counted = 0;
-  for (const it of S.index.list) { if (!it.inScope) continue; total++; if (C.isCounted(it, S.view)) counted++; }
+  for (const it of S.index.list) { if (!it.inScope) continue; total++; if (C.checked(it, S.view, S.session.requireHome)) counted++; }
   const inScope = S.shelves.filter(s => s.inScope);
   return { total, counted, shelves: inScope.length, done: inScope.filter(s => s.status === 'done').length };
 }
@@ -870,6 +880,7 @@ function statusHtml(it, place) {
   if (all && place !== undefined) {
     h = (all.shelves.has(place)
       ? `<div class="st-done">計数済み<br>この場所 ${num(all.shelves.get(place))} ${esc(it.unit)}</div>`
+      : place === '' || it.review === 'accepted' ? '<div class="st-done">別置きで計数済み</div>'
       : '<div class="st-none">他の場所で計数済み<br>この場所は未確認</div>') +
       `<div>全場所合計 ${num(all.total)} ${esc(it.unit)}</div>`;
   }
@@ -888,7 +899,7 @@ SCREENS.home = () => {
   setChrome('棚卸し');
   let h = '';
   if (!S.session) {
-    h += `<div class="card"><h2>実施中の棚卸しはありません</h2><p class="muted">${isAdmin() ? '下のボタンから始めてください。' : '管理者が始めると、ここに表示されます。'}</p></div>`;
+    h += `<div class="card"><h2>実施中の棚卸しはありません</h2><p class="muted">${isAdmin() ? '下のボタンから始めてください。' : '管理者が始めると自動的に表示されます（15秒ごとに確認）。'}</p></div>`;
     if (isAdmin()) h += `<button class="btn pri" data-act="goStart">新しい棚卸しを始める</button><button class="btn sec" data-act="goHistory">過去の棚卸し</button>`;
   } else {
     const t = totals();
@@ -928,9 +939,13 @@ SCREENS.places = () => {
       <div class="bar"><i style="width:${pct}%"></i></div></div>
       <div class="side"><b>${p.counted}</b> / ${p.total}${s.status === 'done' ? '<div class="st-done">✓</div>' : ''}</div></div>`;
   }
-  const stockN = [...S.view.byKey.keys()].filter(k => k.endsWith('|' + STOCK)).length;
-  rows += `<div class="row tap" data-act="openStock"><div class="main"><div class="name"><b>ストック</b>${S.session.stockCheckedAt ? ' <span class="tag">確認済み</span>' : ''}</div>
-    <div class="sub">ここで数えた商品 ${stockN} 品</div></div><div class="side">›</div></div>`;
+  for (const zone of C.zones(S.session.stockZones)) {
+    const done=S.employee.assignments.find(a=>a.place===zone)?.submitted;
+    if (done && S.pref.onlyOpenPlaces) continue;
+    const n=[...S.view.byCode.values()].filter(t=>t.shelves.has(zone)).length;
+    rows += `<div class="row tap" data-act="openStock" data-shelf="${zone}"><div class="main"><div class="name"><b>${esc(C.placeLabel(zone))}</b>${done?' <span class="tag">提出済み</span>':''}</div>
+      <div class="sub">ここで数えた商品 ${num(n)} 品</div></div><div class="side">›</div></div>`;
+  }
   $('main').innerHTML = `<label class="toggle">完了していない棚だけ表示<input type="checkbox" id="onlyOpen" ${S.pref.onlyOpenPlaces ? 'checked' : ''}></label>
     <div class="list">${rows}</div>`;
   $('onlyOpen').onchange = e => { S.pref.onlyOpenPlaces = e.target.checked; savePref(); render(); };
@@ -967,16 +982,10 @@ SCREENS.shelf = ({ shelf }) => {
 };
 
 // ---------- S7 ストック ----------
-SCREENS.stock = () => {
-  const mine = [...S.view.active.values()].filter(e => e.place === STOCK).sort((a, b) => (b.clientAt || '').localeCompare(a.clientAt || ''));
-  let h = `<div class="card"><h2>ストック</h2><p class="muted">ストック置き場の商品を、読んだ順に記録します。対象の棚の商品は、ストックも確認してから確定してください。</p>
-    ${S.session.stockCheckedAt ? '<div class="okbox">ストックの確認は終わっています（追加の入力はできます）</div>' : ''}</div>`;
-  h += mine.length ? '<div class="list">' + mine.map(e => entryRowHtml(e, true)).join('') + '</div>' : '<div class="card"><p class="muted">まだ記録はありません。</p></div>';
-  $('main').innerHTML = h;
-  setChrome('ストック',
-    `<button class="btn dark" data-act="scan" data-place="${STOCK}" style="flex:1.4">スキャン</button>
-     <button class="btn sec" data-act="search" data-place="${STOCK}" style="flex:.8">検索</button>
-     <button class="btn ${S.session.stockCheckedAt ? 'sec' : 'pri'}" data-act="stockChecked" style="flex:1">${S.session.stockCheckedAt ? '確認済み' : '確認を終える'}</button>`);
+SCREENS.stock = ({shelf:zone=STOCK}={}) => {
+  const mine = [...S.view.active.values()].filter(e => e.place === zone).sort((a,b)=>(b.clientAt||'').localeCompare(a.clientAt||''));
+  $('main').innerHTML = '<div class="card">担当する区画の現物だけを入力してください。</div>' +
+    (mine.length ? '<div class="list">' + mine.map(e => entryRowHtml(e,true)).join('') + '</div>' : '<div class="card">まだ記録はありません。</div>');
 };
 function entryRowHtml(e, withUndo, withEdit = false) {
   const it = e.code ? S.index.byCode.get(e.code) : null;
@@ -1048,6 +1057,9 @@ SCREENS.mylog = (params) => {
 SCREENS.start = async (params) => {
   setChrome('棚卸しを始める');
   $('main').innerHTML = '<div class="card"><p class="muted">棚の一覧を読み込んでいます…</p></div>';
+  if (!S.teamReady) {
+    $('main').innerHTML = '<div class="warnbox">サーバー更新後に開き直してください。新しい棚卸しはまだ開始できません。</div>'; return;
+  }
   if (!params.opId) params.opId = 'start-' + C.uuid();
   if (!params.sel) params.sel = {};
   let r;
@@ -1065,15 +1077,20 @@ SCREENS.start = async (params) => {
     $('main').innerHTML = `<div class="card"><h2>名前</h2><input type="text" id="stName" value="${esc(params.name || C.jstDate() + ' 棚卸し')}" maxlength="60"></div>
       <div class="card"><h2>帳簿在庫の時点</h2><div>商品マスター ${esc(C.fmtJst(ing) || '不明')} の取り込み（版 ${esc(S.productInfo ? S.productInfo.version : '')}）</div>
       ${fresh ? '' : '<div class="warnbox">今朝の取り込みがまだです。始めると古い帳簿と比べます。</div>'}</div>
-      <div class="card"><h2>数える棚</h2><div class="grid2" style="margin-bottom:8px"><button class="btn sec sm" data-act="selAll">全部</button><button class="btn sec sm" data-act="selNone">解除</button></div>
+      <div class="card"><h2>数える棚</h2><button class="btn pri" data-act="selAll">全棚卸しを選択${none ? '（棚番なしを含む）' : ''}</button><div class="grid2" style="margin:8px 0"><button class="btn sec sm" data-act="selNamed">棚番ありのみ</button><button class="btn sec sm" data-act="selNone">解除</button></div>
       <div class="chips">${named.map(x => `<button type="button" class="chip ${params.sel[x.s] ? 'on' : ''}" data-act="selShelf" data-shelf="${esc(x.s)}"><b>${esc(x.s)}</b><small>${x.n}品</small></button>`).join('')}</div>
       ${none ? `<label class="toggle">棚番なし（${none.n}品）も含める<input type="checkbox" id="stNoShelf" ${params.noShelf ? 'checked' : ''}></label>` : ''}</div>
+      <div class="card"><label><b>ストックの区画数</b><select id="stockZones">${Array.from({length:11},(_,i)=>`<option value="${i+1}" ${i+1===(params.zones||1)?'selected':''}>${i+1}区画</option>`).join('')}</select></label>
+        <p class="muted">区画ごとに1人が担当します。現場で番号と範囲を決めてください。開始後は変更できません。</p></div>
+      ${items ? `<div class="${items===params.total?'okbox':'warnbox'}">${items===params.total?'全棚卸し・対象外なし':'部分棚卸し・対象外 '+num(params.total-items)+'品'}${none&&!params.noShelf?'（棚番なし '+num(none.n)+'品を除外）':''}</div>` : ''}
       <div class="card"><b>${selN.length + (params.noShelf ? 1 : 0)} か所・${num(items)} 品</b>を対象に始めます。</div>`;
+    params.selectedCount = items;
+    $('stockZones').onchange = e => { params.zones = Number(e.target.value); };
     $('stName').oninput = e => { params.name = e.target.value; };
     const ns = $('stNoShelf'); if (ns) ns.onchange = e => { params.noShelf = e.target.checked; draw(); };
     setChrome('棚卸しを始める', `<button class="btn pri" data-act="doStart" ${items ? '' : 'disabled'}>開始する</button>`);
   };
-  params._draw = draw; params._named = named;
+  params._draw = draw; params._named = named; params.hasNone = !!none; params.total = shelves.reduce((a,x)=>a+x.n,0);
   draw();
 };
 
@@ -1279,7 +1296,7 @@ async function handleJan(code, method, place) {
   return checkPlaceThenQty(it, place, method, code);
 }
 async function checkPlaceThenQty(it, place, method, janRaw) {
-  if (place !== STOCK && it.shelf !== '' && it.shelf !== place) {
+  if (!C.isStock(place) && it.shelf !== '' && it.shelf !== place) {
     const k = await ask('棚番が違います', `${it.name}\nこの商品の棚番は ${it.shelf}-${it.tier || ''} です。この場所（${C.placeLabel(place)}）で数えますか？`,
       [{ key: 'here', label: 'この場所で数える', cls: 'pri' }, { key: 'no', label: 'やめる' }]);
     if (k !== 'here') { if (scan.active) scan.resume(); return; }
@@ -1670,7 +1687,7 @@ function showRejected() {
   $('rejOk').onclick = async () => {
     // 自分の分だけ消す。同じ端末を使った別の人の記録は、その人が確認するまで残す。
     const own = myRejected();
-    try { await idb('rejected', 'readwrite', s => { own.forEach(o => s.delete(o.k)); return null; }); S.rejected = S.rejected.filter(o => !own.includes(o)); } catch (e) {}
+    try { await idb('rejected', 'readwrite', s => { own.forEach(o => s.delete(o.k)); return null; }); S.rejected = S.rejected.filter(o => !own.includes(o)); scheduleSync(); } catch (e) {}
     closeSheet(); renderBand();
   };
 }
@@ -1680,10 +1697,10 @@ function showRejected() {
 ============================================================ */
 const ACT = {
   goStart: () => go('start'), goHistory: () => go('history'), goPlaces: () => go('places'), goMylog: () => go('mylog'),
-  goReport: () => go('report', { tab: 'diff' }), goClose: () => go('close'), goAddShelves: () => go('addShelves'),
+  goReport: () => go('report', { tab: 'diff' }), goClose: () => { go('close'); fetchState(false).catch(()=>toast('最新の状況を取得できません','error')); }, goAddShelves: () => go('addShelves'),
   printList,
   openShelf: d => go('shelf', { shelf: d.shelf }),
-  openStock: () => go('stock'),
+  openStock: d => go('stock',{shelf:d.shelf??STOCK}),
   tapItem: d => { const it = S.index.byCode.get(d.code); if (it) openQty(it, cur().params.shelf, 'list'); },
   pickSearch: async d => {
     const it = S.index.byCode.get(d.code); if (!it) return;
@@ -1727,14 +1744,15 @@ const ACT = {
   },
   // 開始
   selShelf: d => { const p = cur().params; p.sel[d.shelf] = !p.sel[d.shelf]; p._draw(); },
-  selAll: () => { const p = cur().params; p._named.forEach(x => { p.sel[x.s] = true; }); p._draw(); },
-  selNone: () => { const p = cur().params; p.sel = {}; p._draw(); },
+  selAll: () => { const p = cur().params; p._named.forEach(x => { p.sel[x.s] = true; }); p.noShelf = p.hasNone; p._draw(); },
+  selNamed: () => { const p = cur().params; p._named.forEach(x=>p.sel[x.s]=true); p.noShelf=false; p._draw(); },
+  selNone: () => { const p = cur().params; p.sel = {}; p.noShelf=false; p._draw(); },
   doStart: async () => {
     const p = cur().params;
     const shelves = Object.keys(p.sel).filter(k => p.sel[k]);
     const name = ($('stName') ? $('stName').value : p.name || '').trim();
-    if (!(await confirmYes('棚卸しを始めますか？', `${name}\n${shelves.join('・')}${p.noShelf ? '・棚番なし' : ''}`, '開始する'))) return;
-    let r; try { r = await rpc('st_start_session', { opId: p.opId, name, shelves, includeNoShelf: !!p.noShelf }); }
+    if (!(await confirmYes('棚卸しを始めますか？', `${name}\n対象 ${num(p.selectedCount)}品・対象外 ${num(p.total-p.selectedCount)}品\nストック ${p.zones||1}区画\n${shelves.join('・')}${p.noShelf ? '・棚番なし' : ''}`, '開始する'))) return;
+    let r; try { r = await rpc('st_start_session', { opId: p.opId, name, shelves, includeNoShelf: !!p.noShelf, stockZones:p.zones||1, full:p.total===p.selectedCount, expectedCount:p.selectedCount }); }
     catch (e) { return toast('通信できません。もう一度押してください（二重には始まりません）', 'error'); }
     if (!r.success) return ask('始められませんでした', errText(r.error) + (r.shelves ? '\n' + r.shelves.join('、') : ''), [{ key: 'ok', label: '閉じる', cls: 'dark' }]);
     const active = await loadWhoami(); await loadSession(active);
@@ -1755,8 +1773,27 @@ const ACT = {
   csvResult, csvOther,
   doClose: async () => {
     if (!(await ensureFlushed(10000))) return toast(`未送信が ${sessionOps().length} 件あります`, 'error');
-    if (!(await confirmYes('確定しますか？', '確定すると記録の追加・取消はできなくなります。', '確定する'))) return;
-    let r; try { r = await rpc('st_close_session', { sessionId: sid() }); } catch (e) { return toast('通信できません。もう一度押してください', 'error'); }
+    const id=sid();
+    if (!id || cur().name!=='close') return;
+    if (S.teamReady && !(await publishSync())) return toast('端末の同期状況を送信できません','error');
+    await fetchState(false);
+    if (sid()!==id || cur().name!=='close') return;
+    render();
+    if (document.querySelector('[data-act="doClose"]')?.disabled) return toast('未提出・未確認の項目を確認してください','error');
+    if (sessionOps().length || (await kvGet(EMP.draftKey()))?.ops?.length)
+      return toast('下書き・未送信を先に保存してください','error');
+    const blocked=(S.employee.sync||[]).filter(syncProblem), snapshot=syncSnapshot();
+    let exceptionReason='';
+    if (blocked.length) {
+      const a=await ask('端末に残った記録があります',blocked.map(syncLine).join('\n')+'\n原則は本人の端末で解消してください。故障時は現物と集計を再確認し、復旧できない理由を記録してください。',
+        [{key:'back',label:'戻って確認',cls:'pri'},{key:'yes',label:'再確認済み・理由を記録して進む',cls:'danger'}],{placeholder:'照合内容と理由（200字以内）'});
+      if (a.key!=='yes') return;
+      if (!a.value || a.value.length>200) return toast('理由を1〜200字で入力してください','error');
+      exceptionReason=a.value;
+    }
+    if (!(await confirmYes('全員の端末と差異を確認しましたか？', S.session.name+' ・対象 '+num(totals().total)+'品\n通信が切れた端末の未送信・下書きは管理者から見えません。全員に確認し、ストックと帳簿との差異を照合してください。確定後に届く数量は加算されません。','全員に確認して確定する'))) return;
+    if(sid()!==id || cur().name!=='close') return;
+    let r; try { r = await rpc('st_close_session', { sessionId:id,teamConfirmed:true,exceptionReason, syncSnapshot:snapshot }); } catch (e) { return toast('通信できません。もう一度押してください', 'error'); }
     if (!r.success) {
       const reasons = (r.reasons || []).map(x => x.code === 'SHELVES_NOT_DONE' ? '未完了の棚: ' + x.shelves.join('、') : x.code === 'ITEMS_NOT_COUNTED' ? `未の商品 ${x.count} 件` : x.code === 'STOCK_NOT_CHECKED' ? 'ストックの確認がまだ' : x.code);
       return ask('確定できません', errText(r.error) + '\n' + reasons.join('\n'), [{ key: 'ok', label: '閉じる', cls: 'dark' }]);
@@ -1798,7 +1835,67 @@ $('sheetBg').onclick = () => { if (!$('employeeSave')?.hasAttribute('aria-busy')
 /* ============================================================
    起動
 ============================================================ */
-async function boot() {
+// 同じブラウザでは一つの入力画面だけに端末IDを貸す。再起動時も同じ担当を継続。
+async function startSingleTab() {
+  if (!navigator.locks?.request) return boot(false);
+  let entered=false;
+  try {
+    await navigator.locks.request('bf-stocktake-input',{ifAvailable:true},async lock=>{
+      if (!lock) {
+        showFatal('別のタブで棚卸しを開いています',
+          '元の画面で続けてください。こちらで続ける場合は、元の画面で下書きを保存し、同期後に元のタブを閉じてください。',
+          '<button class="btn pri" onclick="location.reload()">もう一度確認する</button>');
+        return;
+      }
+      entered=true;
+      // ページ復元時に古い画面で入力を続けない。
+      const held=new Promise(resolve=>window.addEventListener('pagehide',resolve,{once:true}));
+      window.addEventListener('pageshow',e=>{if(e.persisted) location.reload();});
+      await boot(true);
+      await held;
+    });
+  } catch(e) {
+    if (!entered) return boot(false);
+    showFatal('起動できませんでした','保存状態を確認するため、画面を開き直してください。');
+  }
+}
+
+// 通信できない端末の現在値は取得できない。更新時刻と件数を一組で送る。
+let syncQueue = Promise.resolve(), syncTimer = null;
+function scheduleSync() {
+  clearTimeout(syncTimer);
+  syncTimer=setTimeout(()=>publishSync().catch(()=>{}),700);
+}
+function publishSync() {
+  const id=sid();
+  const job=syncQueue.then(async()=>{
+    if (!id || id!==sid() || !S.teamReady || !S.me || !navigator.onLine) return false;
+    const draft=await kvGet(EMP.draftKey());
+    if (id!==sid()) return false;
+    const r=await rpc('st_employee',{action:'syncStatus',sessionId:id,deviceId:S.deviceId,
+      waiting:sessionOps().length,failed:myRejected().filter(o=>o.sessionId===id).length,drafts:draft?.ops?.length||0});
+    return !!r.success;
+  });
+  syncQueue=job.catch(()=>false);
+  return job;
+}
+let checkingStart=false;
+async function checkStart(){
+  if (checkingStart || !S.me || S.session || cur().name!=='home') return;
+  checkingStart=true;
+  try {
+    const active=await loadWhoami();
+    if(!active || S.session || cur().name!=='home') return;
+    await loadSession(active);
+    render(); flush(); scheduleSync();
+  } catch(e) {
+    if (S.session && !S.index) S.session=null;
+    if (e instanceof AuthError) showAuthProblem();
+    else if (cur().name==='home') toast('開始状況を確認できません。再試行します。','error');
+  } finally { checkingStart=false; }
+}
+
+async function boot(single=false) {
   const t0 = Date.now();
   $('ver').textContent = '棚卸し ' + APP_VERSION + (ST_CONFIG.env !== 'prod' ? '（' + ST_CONFIG.env + '）' : '');
   S.bf = readBfSession();
@@ -1806,8 +1903,19 @@ async function boot() {
   loadPref();
   try { S.deviceId = localStorage.getItem(DEVICE_KEY) || ''; if (!S.deviceId) { S.deviceId = 'd-' + C.uuid(); localStorage.setItem(DEVICE_KEY, S.deviceId); } }
   catch (e) { S.deviceId = 'd-' + C.uuid(); }
-  // 同じスマホの別タブも別の入力端末として扱い、未送信の取り残しを防ぐ。
-  try {
+  // 排他制御のない環境では以前のタブ別IDを継続する。
+  if (single) {
+    // 初回の更新時だけ旧版で使っていた同一タブの端末IDを引き継ぐ。
+    try {
+      const key=DEVICE_KEY+'_single';
+      const old=sessionStorage.getItem('bf_tanaoroshi_tab');
+      const existing=localStorage.getItem(key);
+      if (existing?.startsWith(S.deviceId+':')) S.deviceId=existing;
+      else if (!existing && old) S.deviceId=S.deviceId.slice(0,55)+':'+old;
+      localStorage.setItem(key,S.deviceId);
+    } catch {}
+  }
+  if (!single) try {
     let tabId = sessionStorage.getItem('bf_tanaoroshi_tab');
     if (!tabId) { tabId = C.uuid(); sessionStorage.setItem('bf_tanaoroshi_tab', tabId); }
     S.deviceId = S.deviceId.slice(0, 55) + ':' + tabId;
@@ -1872,20 +1980,22 @@ let timersStarted = false;
 function startTimers() {
   if (timersStarted) return; timersStarted = true;
   setInterval(() => {
-    if (document.visibilityState !== 'visible' || !S.session) return;
+    if (document.visibilityState !== 'visible') return;
+    if (!S.session) return checkStart();
     if (['places', 'shelf', 'stock', 'close', 'home'].includes(cur().name)) fetchState(false).catch(() => {});
     renderBand();
   }, 15000);
+  setInterval(()=>{if(document.visibilityState==='visible' && sid()) scheduleSync();},30000);
   setInterval(sendMetrics, 60000);
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') { flush(); if (S.session) fetchState(false).catch(() => {}); }
+  if (document.visibilityState === 'visible' && timersStarted) { flush(); scheduleSync(); if (S.session) fetchState(false).catch(() => {}); else checkStart(); }
   else sendMetrics();
 });
-window.addEventListener('online', () => flush());
+window.addEventListener('online', () => { if (timersStarted) {flush(); scheduleSync(); checkStart();} });
 window.addEventListener('beforeunload', e => { if (myOps().length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
-<script src="employee.js?rev=85a3f3bf24ba"></script>
-<script>boot();</script>
+<script src="employee.js?rev=23d8946dab97"></script>
+<script>startSingleTab();</script>
 </body>
 </html>

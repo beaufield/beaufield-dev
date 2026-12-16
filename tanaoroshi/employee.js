@@ -6,7 +6,7 @@ const EMP = {
     const a = EMP.assignment(place);
     return !!a && !a.submitted && a.userId === S.me.userId && a.deviceId === S.deviceId;
   },
-  tier: (place) => place === STOCK ? "" : (cur().params.tier || ""),
+  tier: (place) => C.isStock(place) ? "" : (cur().params.tier || ""),
   draft: null,
   busy: false,
   draftKey: () => "tally:" + sid() + ":" + S.me.userId,
@@ -17,7 +17,7 @@ let lastQtyReceipt = null;
 function renderSaveReceipt() {
   const r = lastQtyReceipt;
   const here = cur();
-  const place = here.name === "stock" ? STOCK : here.params?.shelf || here.params?.place;
+  const place = here.params?.shelf ?? here.params?.place ?? (here.name === "stock" ? STOCK : undefined);
   const same = r && r.session === sid() && r.user === S.me?.userId;
   if (same && r.state === "pending") {
     if (S.rejected.some(op => op.entry?.id === r.id)) r.state = "failed";
@@ -229,9 +229,9 @@ function workControls(place) {
     ? `<p>ここで担当を開始すると、商品を数えられます。</p>
       <button class="btn pri" data-act="claimPlace" data-place="${esc(place)}">${a?.submitted ? "この場所の計数を再開する" : "この場所を担当する"}</button>`
     : a && !a.submitted && !own ? "<p>この棚は他の担当者が計数中です。</p>" + forceReleaseControl(place, a) : "";
-  const tier = place !== STOCK && own ? shelfTierControls(place, ti) : "";
+  const tier = !C.isStock(place) && place !== "" && own ? shelfTierControls(place, ti) : "";
   const count = `<section class="work-stage"><h3>2. 商品を数える</h3>
-    <p>「未計数」の商品を確認してください。「計数済み」は入力済みです。別に見つけた現物だけ追加してください。</p></section>`;
+    <p>${place === "" ? "各棚で既に数えた商品は再入力しません。" : S.session.requireHome && !C.isStock(place) ? "別置きがあってもこの棚を確認し、なければ0個を入力します。" : "「未計数」の商品を確認してください。"}「計数済み」は入力済みです。別に見つけた現物だけ追加してください。</p></section>`;
   return `<div class="card"><section class="work-stage"><h3>1. 担当を決める</h3><p>${status}</p>${own ? release : claim}</section>
     ${own ? tier + count : ""}</div>`;
 }
@@ -259,7 +259,7 @@ SCREENS.home = () => {
   if (S.session)
     $("main").insertAdjacentHTML(
       "afterbegin",
-      `<button class="btn sec" data-act="discontinueList" data-id="${esc(sid())}">廃番変更依頼一覧</button><button class="btn sec" data-act="employeeTasks">${isAdmin() ? "発見品の確認・担当状況・再カウント" : "再カウントの依頼を確認"}</button>`,
+      `<button class="btn sec" data-act="discontinueList" data-id="${esc(sid())}">廃番変更依頼一覧</button><button class="btn sec" data-act="employeeTasks">${isAdmin() ? "同期状況・発見品・担当・再カウント" : "再カウントの依頼を確認"}</button>`,
     );
 };
 // 棚卸しごとの有効な0個記録から、依頼のある商品をコード別にまとめる。
@@ -328,7 +328,7 @@ SCREENS.shelf = ({ shelf }) => {
     (i) =>
       (i.shelf === shelf && i.inScope && (!tier || i.tier === tier)) || found.has(i.code),
   );
-  const uncounted = items.filter(i => !C.isCounted(i, S.view, shelf));
+  const uncounted = items.filter(i => !C.isCounted(i, S.view, shelf === "" || i.review === "accepted" ? undefined : shelf));
   const visibleItems = S.pref.onlyUncounted ? uncounted : items;
   const p = shelfStats(shelf);
   const own = EMP.owns(shelf);
@@ -370,19 +370,13 @@ SCREENS.shelf = ({ shelf }) => {
 
 };
 const originalStock = SCREENS.stock;
-SCREENS.stock = () => {
-  if (!EMP.owns(STOCK)) {
-    $("main").innerHTML = workControls(STOCK);
-    setChrome("ストック");
-    return;
-  }
-  originalStock();
-  $("main").insertAdjacentHTML("afterbegin", workControls(STOCK));
-
-  setChrome(
-    "ストック",
-    `<button class="btn dark" data-act="employeeScan" data-place="${STOCK}">商品バーコードを読む</button><button class="btn sec" data-act="search" data-place="${STOCK}">検索して追加</button><button class="btn pri" data-act="submitPlace" data-place="${STOCK}">ストックを提出</button>`,
-  );
+SCREENS.stock = ({shelf:zone=STOCK}={}) => {
+  const own=EMP.owns(zone);
+  if (own) originalStock({shelf:zone});
+  else $("main").innerHTML = "";
+  $("main").insertAdjacentHTML("afterbegin",workControls(zone));
+  setChrome(C.placeLabel(zone), own ?
+    `<button class="btn dark" data-act="employeeScan" data-place="${esc(zone)}">商品バーコードを読む</button><button class="btn sec" data-act="search" data-place="${esc(zone)}">検索して追加</button><button class="btn pri" data-act="submitPlace" data-place="${esc(zone)}">区画を提出</button>` : "");
 };
 SCREENS.search = ({ place }) => {
   setChrome(
@@ -727,7 +721,7 @@ scan.open = async function (place) {
       const choice = await ask("前の場所に未保存の読取があります",
         C.placeLabel(C.location(saved.place, saved.tier)) + " の " + saved.ops.length + " 個を先に確認してください。",
         [{ key: "resume", label: "前の場所を開く", cls: "pri" }, { key: "back", label: "戻る" }]);
-      if (choice === "resume") go(saved.place === STOCK ? "stock" : "shelf", { shelf: saved.place, tier: saved.tier });
+      if (choice === "resume") go(C.isStock(saved.place) ? "stock" : "shelf", { shelf: saved.place, tier: saved.tier });
       return;
     }
     EMP.draft = saved?.ops.length ? saved : {
@@ -994,6 +988,7 @@ scan.onMiss = function () {
 async function persistDraft(d) {
   await kvPut(EMP.draftKey(), d);
   EMP.draft = d;
+  scheduleSync();
 }
 scan.onDecode = async function (text, manual = false) {
   if (this.mode === "location") {
@@ -1191,6 +1186,7 @@ async function saveTally() {
       t.onabort = () => reject(t.error);
     });
     S.ops.push(...ops);
+    scheduleSync();
     EMP.draft = { ...d, rows: [], ops: [] };
     rebuildView();
     scan.savedCount = d.ops.length;
@@ -1249,7 +1245,40 @@ SCREENS.employeeTasks = () => {
       .join("")}</div>`;
   }
   h += `<div class="card"><h2>再カウント</h2>${S.employee.recounts.map((r) => `<div class="card"><b>${esc(S.index.byCode.get(r.code)?.name || r.code)}</b><p>${esc(C.placeLabel(C.location(r.place, r.tier)))}・${esc(r.reason)}・${esc(recountStatus[r.state] || r.state)}</p>${r.state === "open" && r.assignee === S.me.userId ? `<button class="btn pri" data-act="saveRecount" data-id="${esc(r.id)}">現物を数えて入力</button>` : ""}${isAdmin() && ["open", "counted"].includes(r.state) ? `<p>担当：${esc(S.employee.users.find((u) => u.id === r.assignee)?.name || r.assignee)}／再カウント ${r.qty == null ? "未入力" : num(r.qty)}</p>${r.state === "counted" ? `<button class="btn pri" data-act="adoptRecount" data-id="${esc(r.id)}">この場所の数量として採用</button>` : ""}<button class="btn sec" data-act="dismissRecount" data-id="${esc(r.id)}">初回を維持して確認を終える</button>` : ""}</div>`).join("") || "<p>依頼はありません。</p>"}</div>`;
-  $("main").innerHTML = h;
+  $("main").innerHTML = teamPanel() + h;
+};
+// 管理者だけが見る最終受信値。未参加とオフラインを「0件」と誤認させない。
+const syncProblem = t => !!(t.waiting || t.failed || t.drafts);
+function syncLine(t) {
+  const user=S.employee.users.find(u=>u.id===t.userId);
+  return (user?.name||t.userId)+"（"+t.deviceId.slice(-5)+"） 未送信 "+t.waiting+"件・送信失敗 "+t.failed+"件・下書き "+t.drafts+"個";
+}
+function syncSnapshot(){
+  return Object.fromEntries((S.employee.sync||[]).filter(syncProblem).map(t=>[t.userId+"/"+t.deviceId,[t.waiting,t.failed,t.drafts]]));
+}
+function teamPanel(){
+  if (!isAdmin()) return "";
+  const rows=S.employee.sync||[], reports=new Set(rows.map(t=>t.userId));
+  const missing=S.employee.users.filter(u=>!reports.has(u.id));
+  const trouble=rows.filter(syncProblem).length;
+  const stale=rows.filter(t=>t.stale).length;
+  const unverified=S.index.list.filter(i=>i.inScope && i.shelf!=="" && i.review==="normal" &&
+    C.isCounted(i,S.view) && !C.isCounted(i,S.view,i.shelf));
+  return `<div class="card">
+    <h2>端末の同期状況</h2><p>報告あり ${reports.size}人・${rows.length}台　要確認 ${trouble}台　更新待ち ${stale}台</p>
+    <p class="muted">最後に受信した件数です。通信が切れた後の入力は見えません。90秒以上経過した端末は本人に確認してください。</p>
+    ${rows.map(t=>`<div class="${syncProblem(t)||t.stale?'warnbox':'row'}"><div>${esc(syncLine(t))}<div class="sub">${t.stale?'更新待ち・':''}最終受信 ${esc(C.fmtJst(t.seen))}</div></div></div>`).join("")}
+    ${missing.length?`<details><summary>報告なし ${missing.length}人（参加対象外を含む）</summary><p>${esc(missing.map(u=>u.name).join("、"))}</p></details>`:""}
+    <button class="btn sec sm" data-act="refreshTeam">最新の状況を確認</button></div>
+    ${unverified.length?`<div class="warnbox"><b>別置きのみ・定位置未確認 ${unverified.length}品</b>
+      <p>各棚の現物を確認し、なければ0個を記録してください。</p>
+      <details><summary>該当商品を表示</summary>${unverified.map(i=>`<p>${esc(C.shelfLabel(i.shelf))}　${esc(i.code)} ${esc(i.name)}</p>`).join("")}</details></div>`:""}`;
+}
+ACT.refreshTeam=async (_,button)=>{
+  button.disabled=true; button.textContent="確認中…";
+  try { await fetchState(false); render(); toast("状況を更新しました"); }
+  catch { toast("更新できません。通信を確認してください","error"); }
+  finally {button.disabled=false; button.textContent="最新の状況を確認";}
 };
 const originalCloseScreen = SCREENS.close;
 SCREENS.close = () => {
@@ -1257,7 +1286,7 @@ SCREENS.close = () => {
   const places = S.shelves
     .filter((s) => s.inScope)
     .map((s) => s.shelf)
-    .concat(STOCK);
+    .concat(C.zones(S.session.stockZones));
   const pending = places.filter((p) => !EMP.assignment(p)?.submitted);
   const unresolved =
     S.employee.reviews.length +
@@ -1267,7 +1296,7 @@ SCREENS.close = () => {
     [...S.view.active.values()].filter((e) => e.kind === "unknown").length;
   $("main").insertAdjacentHTML(
     "afterbegin",
-    `<div class="card"><b>全担当の提出確認</b><p>${pending.length ? "未提出：" + esc(pending.map(C.placeLabel).join("、")) : "すべての担当場所が送信済みとして提出されています。"}</p><p>未解決の確認事項：${unresolved}</p><button class="btn sec" data-act="employeeTasks">確認画面へ</button></div>`,
+    `<div class="card"><b>全担当の提出確認</b><p>${pending.length ? "未提出：" + esc(pending.map(C.placeLabel).join("、")) : "すべての担当場所が送信済みとして提出されています。"}</p><p>未解決の確認事項：${unresolved}</p><button class="btn sec" data-act="employeeTasks">確認画面へ</button><button class="btn sec" data-act="goReport">帳簿との差異を見る</button></div>${teamPanel()}`,
   );
   if (
     pending.length ||
@@ -1357,8 +1386,12 @@ Object.assign(ACT, {
       "同期済みの数量から再開します。前の画面でまだ数えている場合は先に保存・送信してください。切替後はこの画面で入力します。",
       "この端末で再開"))) return;
     // 同じブラウザで閉じたタブの送信待ちを先に届ける。
-    if (!(await ensureFlushed(10000, op => (op.entry?.place || op.place) === d.place)))
+    if (!(await ensureFlushed(10000, op => C.pendingHere(op,d.place,S.server))))
       return toast("この棚に未送信の記録があります。送信後にもう一度押してください。","error");
+    const draft = await kvGet(EMP.draftKey());
+    if (draft?.ops.length && draft.place===d.place && draft.epoch===a.epoch &&
+        !(await confirmYes("未保存の読取が "+draft.ops.length+" 個あります",
+          "元のタブで保存できる場合は戻ってください。元の画面が使えない場合は切替後にバーコード読取を開き、前回の下書きをCSVに控えてから現物と照合してください。自動加算はしません。","切り替えて照合する"))) return;
     const resumed = await employeeAction("resumeOwn",{place:d.place,assignmentEpoch:a.epoch});
     await fetchState(false);
     if (resumed && EMP.owns(d.place)) toast(C.placeLabel(d.place) + "の続きをこの端末で開きました");
@@ -1425,9 +1458,10 @@ Object.assign(ACT, {
       if (!(await ensureFlushed(10000, applies)) || myRejected().some(applies))
         return toast("この棚の送信が完了していません。上の送信状況を確認し、もう一度「担当を外す」を押してください。", "error");
       if (!sameAssignment()) return toast("担当が変わりました。棚の一覧を確認してください。", "error");
+      if (S.teamReady && !(await publishSync())) return toast("同期状況を送れません。電波を確認してください。","error");
       const result = await employeeAction("release", {place: d.place, assignmentEpoch: epoch});
       if (!result) { await fetchState(false); render(); return; }
-      if (cur().name === "shelf" && cur().params.shelf === d.place || cur().name === "stock" && d.place === STOCK) back();
+      if (cur().name === "shelf" && cur().params.shelf === d.place || cur().name === "stock" && d.place === (cur().params.shelf ?? STOCK)) back();
       else render();
       toast(C.placeLabel(d.place) + "の担当を外しました。未計数の商品はそのままです。");
       await fetchState(false);
@@ -1447,12 +1481,26 @@ Object.assign(ACT, {
       myRejected().some((o) => o.sessionId === sid())
     )
       return toast("未送信・送れなかった記録を確認してください", "error");
+    if (S.teamReady && !(await publishSync())) return toast("同期状況を送れません。電波を確認してください。","error");
+    await fetchState(false);
+    if (!EMP.owns(d.place) || EMP.assignment(d.place).epoch !== a.epoch)
+      return toast("担当が変わりました。再確認してください。","error");
+    if (!C.isStock(d.place)) {
+      const left = S.index.list.filter(i=>i.inScope && i.review==="normal" && i.shelf===d.place && !C.checked(i,S.view,S.session.requireHome));
+      if (left.length) {
+        await ask("未確認が "+left.length+" 品あります",
+          left.slice(0,5).map(i=>i.code+" "+i.name).join("\n")+
+          (d.place ? "\n全段を表示し「この棚で未確認のみ」で確認してください。現物がなければ0個と入力します。" : "\n各棚の入力を確認し、既に別の場所で数えた商品は重ねて入力しないでください。"),
+          [{key:"ok",label:"棚に戻る",cls:"pri"}]);
+        return;
+      }
+    }
     if (
       !(await confirmYes(
         "現物の確認と提出",
-        (d.place !== STOCK && S.index.list.some(i => i.inScope && i.shelf === d.place && C.isCounted(i,S.view) && !C.isCounted(i,S.view,d.place))
+        (!S.session.requireHome && d.place && !C.isStock(d.place) && S.index.list.some(i => i.inScope && i.shelf === d.place && C.isCounted(i,S.view) && !C.isCounted(i,S.view,d.place))
           ? "他の棚だけに記録がある対象品があります。この棚にもあれば戻って追加してください。 " : "") +
-          "棚の奥・上・足元を確認しましたか？　途中で交代するときは「担当を外す」を使います。",
+          (C.isStock(d.place) ? C.placeLabel(d.place)+"の全範囲を確認しましたか？ 記録 "+[...S.view.active.values()].filter(e=>e.place===d.place).length+"件。空の区画でも現物を確認してください。" : "棚の奥・上・足元を確認しましたか？　途中で交代するときは「担当を外す」を使います。"),
         "確認して提出",
       ))
     )
@@ -1684,7 +1732,7 @@ SCREENS.home = () => {
 ACT.resumeTally = async () => {
   const d = await kvGet(EMP.draftKey());
   if (!d) return;
-  go(d.place === STOCK ? "stock" : "shelf", {
+  go(C.isStock(d.place) ? "stock" : "shelf", {
     shelf: d.place,
     tier: d.tier,
   });
@@ -1725,5 +1773,20 @@ for (const action of ["claimPlace","submitPlace","resumeOwnPlace","forceReleaseP
     try { await perform(data, button); }
     catch { toast("通信結果を確認できません。棚の一覧で担当・提出状況を確認してください。","error"); }
     finally { placeAction = null; renderLight(); }
+  };
+}
+
+// 開始・確定を二度押ししても最初の処理だけを実行する。
+let sessionAction = "";
+for (const action of ["doStart","doClose"]) {
+  const perform = ACT[action];
+  ACT[action] = async (data,button) => {
+    if (sessionAction) return;
+    sessionAction = action;
+    const title=button.textContent;
+    button.disabled=true; button.textContent="確認中…";
+    try { await perform(data,button); }
+    catch { toast("通信結果を確認できません。実施状況を確認してください。","error"); }
+    finally { sessionAction=""; button.disabled=false;button.textContent=title; }
   };
 }

@@ -169,7 +169,7 @@
     for (const it of index.list) {
       if (it.shelf !== shelf || !it.inScope) continue;
       total++;
-      if (isCounted(it, view, shelf)) counted++;
+      if (isCounted(it, view, shelf === '' || it.review === 'accepted' ? undefined : shelf)) counted++;
     }
     return { total, counted };
   }
@@ -207,8 +207,18 @@
       (code ? e.kind === 'item' && e.code === code : e.kind === 'unknown' && e.janRaw === (janRaw || '') && e.memo === (memo || '')))
       .map(e => e.id).sort();
   }
-  const shelfLabel = s => (s === '' ? '棚番なし' : s === STOCK ? 'ストック' : s + '棚');
-  const placeLabel = p => { const [place, tier] = String(p).split('~'); return (place === STOCK ? 'ストック' : place === '' ? '棚番なし' : place + '棚') + (tier ? '・' + tier + '段' : ''); };
+  const isStock = p => /^@STOCK(?::(?:[2-9]|10|11))?$/.test(p);
+  const zones = count => Array.from({length: count || 1}, (_,i) => i ? STOCK + ':' + (i+1) : STOCK);
+  const shelfLabel = s => s === '' ? '棚番なし' : s === STOCK ? 'ストック' : isStock(s) ? 'ストック ' + s.split(':')[1] : s + '棚';
+  // 定位置が無い商品と、対象外から採用した発見品には別置きの実数を使う。
+  function checked(item, view, strict) {
+    return isCounted(item, view, strict && item.shelf && item.review !== 'accepted' ? item.shelf : undefined);
+  }
+  function pendingHere(op, place, server) {
+    const key = op.entry?.place ?? op.place ?? server.get(op.entryId)?.place;
+    return key == null || key === place;
+  }
+  const placeLabel = p => { const [place, tier] = String(p).split('~'); return shelfLabel(place) + (tier ? '・' + tier + '段' : ''); };
 
   // 小さく縮めた読取枠の輝度分布を比較する。画面全体の明るさの変化は差し引く。
   function frameMoved(before, after) {
@@ -373,7 +383,7 @@
   }
 
   return {
-    frameMoved, sceneShift, TallyGate, STOCK, location, groupIds, digits, janKey, eanCheckOk, normSearch, buildItems, lookupJan, searchItems, entryFromRow,
+    frameMoved, sceneShift, TallyGate, STOCK, zones, isStock, checked, pendingHere, location, groupIds, digits, janKey, eanCheckOk, normSearch, buildItems, lookupJan, searchItems, entryFromRow,
     computeView, isCounted, shelfProgress, needsDiffCheck, toCsv, uuid, shelfLabel, placeLabel, fmtJst, jstDate,
   };
 });
