@@ -1,7 +1,8 @@
 <!doctype html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="survey-api" content="https://ovblkjxlbmnehgkpmyrd.supabase.co/functions/v1/beaufes-survey"><meta name="portal-url" content="https://beaufield.github.io/beaufield-dev/">
-<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex, nofollow"><title>BEAU Fes アンケート回答</title><link rel="stylesheet" href="style.css?rev=d18fe780c35b"></head>
+<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex, nofollow"><title>BEAU Fes アンケート回答</title><link rel="stylesheet" href="style.css?rev=d18fe780c35b"><script defer src="../../portal/session-activity.js?v=1"></script>
+</head>
 <body class="is-busy"><div id="busy" class="busy-overlay" role="dialog" aria-modal="true" aria-labelledby="busy-title" aria-describedby="busy-note" tabindex="-1"><div class="busy-card"><span class="spinner" aria-hidden="true"></span><h2 id="busy-title">アンケートを読み込んでいます</h2><p id="busy-note" role="status" aria-live="polite">メーカー・お客様の回答を準備しています。</p><button id="busy-cancel" class="secondary" hidden>キャンセル</button></div></div>
 <header id="app-header" inert><div><p class="eyebrow">BEAUFIELD STAFF</p><h1>アンケート回答 <small id="version"></small></h1></div><a id="portal" href="https://beaufield.github.io/beaufield-dev/">社員ポータルへ</a></header>
 <main id="app-main" inert aria-busy="true"><p id="candidate" class="notice" hidden>本番接続は未設定です。公開前の候補画面です。</p><p id="status" role="status" aria-live="polite"></p><p id="feedback" class="notice" role="alert" hidden></p>
@@ -15,4 +16,4 @@
 <label>開始日<input id="from" type="date"></label><label>終了日<input id="until" type="date"></label><button type="submit">検索・更新</button></form></section>
 <section aria-label="回答一覧"><p id="count"></p><div id="responses"></div><button id="more" hidden>さらに表示</button></section>
 <section id="admin" class="panel" hidden><h2>同期・通知の状態</h2><button id="health-refresh">状態を更新</button><div id="health"></div></section></div><section id="detail" class="panel" hidden aria-label="回答の詳細"></section></div></div></main>
-<footer>回答内容は社員向けの閲覧専用です。</footer><script type="module" src="app.js?rev=9645da055894"></script></body></html>
+<footer>回答内容は社員向けの閲覧専用です。</footer><script type="module" src="app.js?v=v0.4.1&amp;rev=9645da055894"></script></body></html>

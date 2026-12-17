@@ -86,6 +86,16 @@ const showReleaseState=state=>{
    const lineAppPath='/liff/v2/apps/'+lineLiffId;
    const lineSdkRequest=lineLiffId&&(actual.origin==='https://api.line.me'&&(lineApiPaths.includes(actual.pathname)||actual.pathname===lineAppPath||actual.pathname.startsWith(lineAppPath+'/'))||actual.origin==='https://access.line.me'&&lineAccessPaths.includes(actual.pathname));
    if(lineSdkRequest)return nativeFetch(url,options);
+   // 閲覧専用の社員画面で共通ログインの延長だけを許可。業務用GASの制限は維持。
+   if(staffReadonlyPage && portalProvider && actual.href==='https://script.google.com/macros/s/AKfycbzNVW7AaPUTuwneE-M40DTN1clO5VT2yLCHq7cjYvaHqfMfXgVi38UAOsDZQbmmN3wOzw/exec' &&
+      options.method==='POST' && options.body instanceof URLSearchParams &&
+      options.body.get('action')==='renewSession') {
+     const current=portalSession();
+     if(current && options.body.get('data')===JSON.stringify({session_token:current.access_token})) {
+       const body=new URLSearchParams({action:'renewSession',data:options.body.get('data')});
+       return nativeFetch(actual.href,{method:'POST',body,credentials:'omit',referrerPolicy:'no-referrer',signal:options.signal});
+     }
+   }
    if(actual.href.split('?')[0]!==target.split('?')[0])return new Response(JSON.stringify({success:false,error:'CANDIDATE_EXTERNAL_ROUTE_BLOCKED'}),{status:503});
    let input;
    if((options.method||'GET').toUpperCase()==='GET')input={action:actual.searchParams.get('action'),data:actual.searchParams.get('data')||'{}'};

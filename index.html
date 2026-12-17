@@ -414,6 +414,7 @@
     }
     .reset-btn:hover { background: var(--primary-dark); }
   </style>
+  <script defer src="portal/session-activity.js?v=1" data-portal="true"></script>
 </head>
 <body>
 
@@ -545,9 +546,9 @@
 
 <script>
   const GAS_URL      = 'https://script.google.com/macros/s/AKfycbzNVW7AaPUTuwneE-M40DTN1clO5VT2yLCHq7cjYvaHqfMfXgVi38UAOsDZQbmmN3wOzw/exec';
-  const APP_VERSION  = 'v1.8.1';
+  const APP_VERSION  = 'v1.9.0';
   const SESSION_KEY  = 'bf_session';
-  const SESSION_HOURS = 24 * 7;
+  const SESSION_HOURS = 24 * 30;
 
   // ── アプリ一覧のローカルキャッシュ（v1.7.0） ──────────────────
   // 開くたびにGASへ取りに行くと実測3.25秒待たされる（混雑時は最大57.1秒）。
@@ -704,13 +705,14 @@
       const raw = localStorage.getItem(SESSION_KEY);
       if (!raw) return null;
       const s = JSON.parse(raw);
-      if (Date.now() > s.expires) { localStorage.removeItem(SESSION_KEY); return null; }
+      if (!s.token || !Number.isSafeInteger(s.expires) || Date.now() >= s.expires) { localStorage.removeItem(SESSION_KEY); return null; }
       return s;
     } catch { return null; }
   }
 
-  function saveSession(user_id, name, token, is_admin) {
-    const expires = Date.now() + SESSION_HOURS * 60 * 60 * 1000;
+  function saveSession(user_id, name, token, is_admin, expires) {
+    // 有効期限はサーバー発行値を使う。旧版の応答だけ従来の7日を上限とする。
+    if (!Number.isSafeInteger(expires)) expires = Date.now() + 7 * 86400000;
     localStorage.setItem(SESSION_KEY, JSON.stringify({
       user_id, name, token: token || '', expires, is_admin: !!is_admin
     }));
@@ -759,7 +761,8 @@
     try {
       const res = await gasPost('login', { user_id: selectedUserId, pin, requestId: newRequestId() });
       if (res.success) {
-        saveSession(res.user_id, res.name, res.session_token, res.is_admin);
+        saveSession(res.user_id, res.name, res.session_token, res.is_admin, res.expires);
+        window.dispatchEvent(new Event("bf-session-updated"));
         clearPinInput();
         await showHome(res.user_id, res.name, res.is_admin);
       } else if (_looksLikeLostBody(res)) {
@@ -794,9 +797,19 @@
     ).join('');
   }
 
-  function fetchUserApps() {
+  async function fetchUserApps() {
     const session = getSession();
-    return gasPost('getUserApps', { session_token: session ? session.token : '' });
+    if (!session) return { success:false, error:'SESSION_INVALID' };
+    const res = await gasPost('getUserApps', {
+      session_token:session.token, activeUse:!document.hidden && window.top === window
+    });
+    // 別タブでログアウト・利用者交代済みのときは、古い応答で表示も期限も変更しない。
+    const current = getSession();
+    if (!current || current.token !== session.token) return null;
+    if (res.success && Number.isSafeInteger(res.expires) && res.expires > current.expires) {
+      localStorage.setItem(SESSION_KEY, JSON.stringify({ ...current, expires:res.expires }));
+    }
+    return res;
   }
 
   // セッション切れの出口。キャッシュを残したままログイン画面へ戻さないこと。
@@ -818,6 +831,7 @@
     } catch (e) {
       return;   // 圏外・タイムアウト等: キャッシュ表示のまま
     }
+    if (!res) return;
     if (!res.success) {
       if (res.error === 'SESSION_INVALID') handleSessionExpired();
       return;
@@ -844,10 +858,11 @@
       return;
     }
 
-    // ② キャッシュなし（初回・別端末・7日以上ぶり）: 従来どおり取得を待つ
+    // ② キャッシュなし（初回・別端末・一覧キャッシュ切れ）: 従来どおり取得を待つ
     setLoading(true);
     try {
       const res = await fetchUserApps();
+      if (!res) return;
       if (!res.success && res.error === 'SESSION_INVALID') { handleSessionExpired(); return; }
       renderAppTiles(res.success ? res.apps : null);
       if (res.success && res.apps && res.apps.length) saveAppsCache(userId, res.apps);
@@ -883,6 +898,7 @@
         await gasPost('logout', { session_token: session.token });
       }
     } catch (e) {}
+    if (getSession()?.token && getSession().token !== session?.token) return;
     clearSession();
     // ⚠️ 共有端末で次の人に前の人のアプリ一覧を見せないため、必ず破棄する
     clearAppsCache();
@@ -1030,7 +1046,7 @@
         document.getElementById('cpCurrentPin').value = '';
         document.getElementById('cpNewPin').value     = '';
         document.getElementById('cpConfirmPin').value = '';
-        clearSession();
+        if (getSession()?.token === session.token) { clearSession(); clearAppsCache(); }
         setTimeout(() => location.reload(), 1200);
       } else {
         showChangePinMsg('error', res.message || 'PIN変更に失敗しました');

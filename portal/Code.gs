@@ -10,7 +10,7 @@
 
 // スクリプトプロパティから機密値を取得（コードへの直書き禁止）
 const _PROPS        = PropertiesService.getScriptProperties();
-const VERSION       = 'v1.16.0';
+const VERSION       = 'v1.17.0';
 // ポータル画面（GitHub Pages）のURL。旧HTML向けの更新案内タイルのリンク先に使う。
 const PORTAL_URL    = 'https://beaufield.github.io/beaufield-dev/';
 const AUTH_SHEET_ID = _PROPS.getProperty('AUTH_SHEET_ID');
@@ -30,8 +30,8 @@ const GLOBAL_FAIL_WINDOW_SEC  = 3600;
 // 未設定なら通知はせずログに残すだけ（ログイン処理には影響しない）。
 // ⚠️ 全社員向けの通知枠は使わないこと（管理者だけが見る枠を設定する）。
 
-// セッション有効期間。共有端末でのトークン残存を抑えつつ、頻繁な再ログインを避けるため7日とする。
-const SESSION_HOURS = 24 * 7;
+// 利用中の端末だけ、最後にサーバーで確認できた利用から30日。自動照会では延長しない。
+const SESSION_HOURS = 24 * 30;
 
 // ============================================================
 // アプリマスター
@@ -299,7 +299,9 @@ function _withIdempotency(requestId, fn, action, data) {
     entry.expiresAt = Date.now() + IDEMPOTENCY_TTL_SEC * 1000;
     props.setProperty(key, JSON.stringify(entry));
     return result;
-  } finally { lock.releaseLock(); }
+  } finally {
+    try { SpreadsheetApp.flush(); } finally { lock.releaseLock(); }
+  }
 }
 
 function doPost(e) {
@@ -329,9 +331,10 @@ function doPost(e) {
       case 'login':           return _json(_withIdempotency(data.requestId, function(){ return login(data); }, 'login', data));
       case 'resetPin':        return _json(_withIdempotency(data.requestId, function(){ return resetPin(data); }, 'resetPin', data));
       case 'changePin':       return _json(_withIdempotency(data.requestId, function(){ return changePin(data); }, 'changePin', data));
-      case 'logout':          return _json(logout(data));
+      case 'logout':          return _json(_withSessionLock_(function(){ return logout(data); }));
+      case 'renewSession':    return _json(_renewSession_(data.session_token));
       case 'validateSession': return _json(validateSession(data));
-      case 'getUserApps':     return _json(getUserApps(data.session_token || ''));
+      case 'getUserApps':     return _json(getUserApps(data.session_token || '', data.activeUse === true));
       default:                return _json({ success: false, error: '不明なアクション: ' + action });
     }
   } catch (err) {
@@ -428,6 +431,7 @@ function login(data) {
           user_id:       String(row[0]),
           name:          String(row[1]),
           session_token: token,
+          expires: expiresAt,
           is_admin:      isAdmin
         };
       } else {
@@ -684,24 +688,15 @@ function changePin(data) {
 // ============================================================
 // アクセス可能アプリ一覧取得（セッション必須）
 // ============================================================
-function getUserApps(token) {
+function getUserApps(token, activeUse) {
   if (!token) return { success: false, error: 'SESSION_INVALID' };
-
-  const ss     = SpreadsheetApp.openById(AUTH_SHEET_ID);
-  const userId = _getSessionUser(ss, token);
-  if (!userId) return { success: false, error: 'SESSION_INVALID' };
-
-  // セッション発行後に無効化されたユーザーは、一覧取得でも拒否する。
-  const users = ss.getSheetByName('users').getDataRange().getValues();
-  let activeUser = false;
-  for (let i = 1; i < users.length; i++) {
-    if (String(users[i][0]) === userId) {
-      activeUser = users[i][3] === true || users[i][3] === 'TRUE';
-      break;
-    }
+  const ss = SpreadsheetApp.openById(AUTH_SHEET_ID);
+  // 旧画面からの照会は従来どおり読取だけ。新画面は一覧取得と期限更新をまとめる。
+  const checked = activeUse ? _renewSession_(token, ss) : validateSession({ token: token });
+  if (activeUse ? !checked.success : !checked.ok) {
+    return { success: false, error: checked.error || 'SESSION_INVALID' };
   }
-  if (!activeUser) return { success: false, error: 'SESSION_INVALID' };
-
+  const userId = checked.user_id;
   const roles = ss.getSheetByName('user_app_roles').getDataRange().getValues();
 
   const accessMap = {};
@@ -721,7 +716,7 @@ function getUserApps(token) {
       role:    accessMap[app.appName]
     }));
 
-  return { success: true, apps };
+  return activeUse ? { success: true, apps, expires: checked.expires } : { success: true, apps };
 }
 
 // ============================================================
@@ -797,6 +792,44 @@ function _saveSession(ss, token, user_id, expiresAt) {
 // ============================================================
 // セッショントークンからuser_idを取得
 // ============================================================
+function _withSessionLock_(fn) {
+  const lock = LockService.getScriptLock();
+  try { lock.waitLock(10000); } catch (e) { return {success:false, error:'BUSY'}; }
+  try { return fn(); }
+  finally {
+    try { SpreadsheetApp.flush(); } finally { lock.releaseLock(); }
+  }
+}
+
+function _renewSession_(token, book) {
+  const invalid = { success:false, error:'SESSION_INVALID' };
+  if (typeof token !== 'string' || !token || token.length > 256) return invalid;
+  return _withSessionLock_(function() {
+    const ss = book || SpreadsheetApp.openById(AUTH_SHEET_ID);
+    const sh = ss.getSheetByName('sessions');
+    if (!sh) return invalid;
+    const rows = sh.getDataRange().getValues();
+    const index = rows.findIndex(function(row, i) { return i > 0 && row[0] === token; });
+    if (index < 1 || !(Number(rows[index][2]) > Date.now())) return invalid;
+    const userId = String(rows[index][1]);
+    const users = ss.getSheetByName('users').getDataRange().getValues();
+    if (users.length < 2 || String(users[0][0]).trim().toLowerCase() !== 'user_id' || String(users[0][3]).trim().toLowerCase() !== 'active') {
+      return { success:false, error:'AUTH_UNAVAILABLE' };
+    }
+    const user = users.find(function(row, i) { return i > 0 && String(row[0]) === userId; });
+    if (!user || !(user[3] === true || user[3] === 'TRUE')) {
+      // 退職・停止を確認したら、この利用者の他端末も含めて失効させる。
+      _deleteUserSessions(ss, userId);
+      return invalid;
+    }
+    const now = Date.now();
+    if (!(Number(rows[index][2]) > now)) return invalid;
+    const expires = now + SESSION_HOURS * 60 * 60 * 1000;
+    sh.getRange(index + 1, 3).setValue(expires);
+    return { success:true, user_id:userId, expires:expires };
+  });
+}
+
 function _getSessionUser(ss, token) {
   const sh = ss.getSheetByName('sessions');
   if (!sh) return null;

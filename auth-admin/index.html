@@ -252,6 +252,7 @@
   .mark.admin, .swatch.admin { background: var(--role-admin-color); color: #fff; }
   .legend .swatch.user, .legend .swatch.admin { width: auto; min-width: 32px; padding: 0 5px; }
 </style>
+<script defer src="../portal/session-activity.js?v=1"></script>
 </head>
 <body>
 <header>
@@ -289,7 +290,7 @@
 <script>
   const GAS_URL     = 'https://script.google.com/macros/s/AKfycbwqJC73zLlmofD0uflPEjnYqFjzw8XopAzfRp5SbsdV36ckiQAyziBTmNl5vg2f6x5m/exec';
   const PORTAL_URL = 'https://beaufield.github.io/beaufield-dev/';
-  const APP_VERSION = 'v1.2.3';
+  const APP_VERSION = 'v1.2.4';
   const SESSION_KEY = 'bf_session';
   let session = null, matrix = null, dirty = Object.create(null), saving = false;
   let orderMode = false, draftOrder = [], pendingRequest = null, loading = false, reconciling = false;

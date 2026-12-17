@@ -1,7 +1,7 @@
 import {EVENT_DATE,snapshot,selectBase,totals,histogram,selectList,minuteLabel,sessionClock} from './attendance-core.mjs?b=20261027c';
 import {UNKNOWN_TIME,pendingCheckin,prepareCheckin,clearCheckin,validateCheckinResult} from './attendance-checkin.mjs?b=20261027a';
 // 日本語コメント: 既存の社員認証と受付APIを共用する。申込・予約・パス再送APIは呼ばない。
-const APP_VERSION='1.3.0';
+const APP_VERSION='1.3.1';
 const $=id=>document.getElementById(id);
 let data=null,status='arrived',minute=null,inFlight=false,timer=null,lastSuccess=0,denied=false;
 let manualAppId=null,manualBusy=false;

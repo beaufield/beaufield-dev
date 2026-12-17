@@ -983,6 +983,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 #qty-supply-retry[hidden] {display:none;}
 #qty-add-btn:disabled {opacity:.5;cursor:wait;}
 </style>
+<script defer src="../../portal/session-activity.js?v=1"></script>
 </head>
 <body>
 
@@ -1662,7 +1663,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.111.0-db';
+const APP_VERSION    = 'v1.111.1-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -3048,7 +3049,7 @@ function _dbKeyPrefix(withUser = true) {
 
 /* ---- H2: 通行証（JWT）の管理 ---- */
 // v1.90.0-db: 端末内（localStorage）に保存し、開き直しても期限内なら使い回す（起動のたびのGAS待ちをなくす）。
-// 同じ場所にある全社共通の通行証（bf_session・7日）より短命で権限も狭い。発行時の共通通行証に紐づけ、
+// 同じ場所にある全社共通の通行証（bf_session・最終利用から30日）より短命で権限も狭い。発行時の共通通行証に紐づけ、
 // ログインし直した・別の人に替わったときは使わずに取り直す。
 function _dbTokenKey() { return 'bf_db_token_v1|' + _dbRef(); }
 function _dbTokenSessionTag(session) {

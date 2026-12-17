@@ -155,6 +155,7 @@ td.wrapc .badge:first-child { margin-left: 0; }
   #dPrintArea a { color: inherit; text-decoration: none; }
 }
 </style>
+<script defer src="../portal/session-activity.js?v=1"></script>
 </head>
 <body>
 <div class="wrap">
@@ -340,7 +341,7 @@ td.wrapc .badge:first-child { margin-left: 0; }
 // GAS_URL は公開しても、ポータルのセッションが無ければ SESSION_INVALID しか返らない
 const GAS_URL     = 'https://script.google.com/macros/s/AKfycbzMlPPjN1klOBlqbFhKTzDbFtHd2WP1DSXpNzgvG3eJ9WQN2LwmsfsjJ9jWvaprtJ14/exec';
 const PORTAL_URL  = 'https://beaufield.github.io/beaufield-dev/';
-const APP_VERSION = '1.4.2';
+const APP_VERSION = '1.4.3';
 const ALL_REP = '__ALL__';   // 担当者別の「全社」行を選んだとき（全担当の得意先明細を出す）
 // ローカル確認用: localhost で ?mock=1 のときだけ data/mock.json（variant=xxx なら data/mock_xxx.json）を読む
 const IS_LOCAL = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);

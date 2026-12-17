@@ -3,7 +3,7 @@
 <head>
 <meta name="robots" content="noindex,nofollow">
 <script src="candidate-config.js?b=3debf1542ecb"></script>
-<script src="ui-bootstrap.js?b=fc709a53438b" data-staff-readonly="true"></script>
+<script src="ui-bootstrap.js?b=4fb5a012dff9" data-staff-readonly="true"></script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <!-- 🔴 名簿画面なので検索エンジンに拾わせない（badges.html と同じ扱い） -->
@@ -374,6 +374,7 @@
 <link rel="stylesheet" href="lib/booking-v1.3.2.css">
 <script src="lib/booking-v1.4.6.js"></script>
 
+<script defer src="../portal/session-activity.js?v=1"></script>
 </head>
 <body>
 
@@ -628,7 +629,7 @@ const bookingApi = window.BeaufesBooking || {
     return null;
   }, staff:()=>alert('予約画面を読み込めませんでした。再読み込みしてください。')
 };
-const APP_VERSION = '0.18.2';
+const APP_VERSION = '0.18.3';
 const GAS_URL = window.BFEventCandidate.endpoint;
 const PORTAL_URL = './login.html';
 // お客様向けの申込フォーム（公開・認証なし）。QRはこのURLをその場で生成する

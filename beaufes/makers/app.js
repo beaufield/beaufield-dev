@@ -1,5 +1,5 @@
 // 業務データは社員認証後にだけ取得する。接続キーや価格をブラウザーの永続領域へ保存しない。
-const APP_VERSION='v0.10.1';
+const APP_VERSION='v0.10.2';
 // 表示用だけ0埋めを除き、検索・送信・既存注文の識別子は維持する。
 const displayProductCode=value=>/^AD26-ATFIT-/.test(String(value??''))?'未登録':String(value??'').replace(/^0+(?=\d+$)/,'');
 const API_URL=document.querySelector('meta[name=directory-api]').content;
@@ -148,7 +148,12 @@ $('direct-order').onclick=()=>openOrder().catch(report);
 $('refresh').onclick=()=>{closeQr();load().catch(report);};$('maker-select').onchange=e=>choose(e.target.value).catch(report);$('back').onclick=()=>choose('').catch(report);$('order-qr').onclick=()=>showQr().catch(report);$('qr-close').onclick=closeQr;$('qr-modal').addEventListener('cancel',closeQr);
 $('copy-url').onclick=async()=>{if(!currentQr)return;try{await navigator.clipboard.writeText(currentQr.url);$('qr-status').textContent='注文URLをコピーしました。';}catch{$('order-url').focus();$('order-url').select();$('qr-status').textContent='URLを選択しました。コピー操作でお渡しください。';}};
 $('save-qr').onclick=()=>saveQr().catch(report);
-window.addEventListener('storage',e=>{if(e.key==='bf_session'){lock();$('status').textContent='社員ログインが変更されました。一覧を更新してください。';}});
+window.addEventListener('storage',e=>{if(e.key==='bf_session'){
+  try {
+    const old=JSON.parse(e.oldValue), next=JSON.parse(e.newValue);
+    if(old?.token && old.token===next?.token && old.user_id===next.user_id && next.expires>Date.now()) return;
+  } catch {}
+  lock();$('status').textContent='社員ログインが変更されました。一覧を更新してください。';}});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!session())lock();});
 setInterval(()=>{if(!session())lock();},10000);
 if(session())load().catch(report);

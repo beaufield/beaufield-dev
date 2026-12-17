@@ -1,5 +1,5 @@
 // 日本語コメント: 回答は認証中のメモリー内だけに保持し、両タブを先読みする。
-const APP_VERSION='v0.4.0';
+const APP_VERSION='v0.4.1';
 const $=id=>document.getElementById(id),el=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n;};
 const endpoint=document.querySelector('meta[name=survey-api]').content,portal=document.querySelector('meta[name=portal-url]').content;
 const names={maker:'メーカー',customer:'お客様'},date=value=>value?new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',dateStyle:'short',timeStyle:'short'}).format(new Date(value)):'まだ同期されていません';
