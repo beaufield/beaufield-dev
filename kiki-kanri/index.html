@@ -382,6 +382,9 @@
   .loan-action:focus-visible { outline: 3px solid var(--primary-dark); outline-offset: 3px; }
   .loan-action:disabled { opacity: 0.7; cursor: wait; }
   .loan-action[hidden] { display: none; }
+  /* .btn の display:flex が hidden 属性より強いため、hidden を付けた要素は必ず隠す。 */
+  [hidden] { display: none !important; }
+  #device-status-retry { margin-top: 8px; }
   #loan-retry { margin-top: 8px; }
   #loan-cancel { margin-top: 8px; }
   .loan-result { margin-bottom: 12px; border-left: 4px solid var(--success); }
@@ -673,7 +676,7 @@
 
 <script>
 // ========== APP VERSION ==========
-const APP_VERSION = 'v1.19.4';
+const APP_VERSION = 'v1.19.5';
 const PORTAL_URL  = 'https://beaufield.github.io/beaufield-dev/';
 
 // ========== DATA STORE ==========
