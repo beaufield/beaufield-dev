@@ -1,0 +1,33 @@
+# 問屋商品マスター（Supabase 無料プロジェクト）の生存確認。
+# 無料プロジェクトは1週間アクセスがないと一時停止するため、毎日1回、データを返さない入口 ws_ping を呼ぶ。
+# 失敗が続いたら（止まっている・つながらない）この実行が失敗になり、GitHub から通知メールが届く。
+# 置き場所: beaufield/beaufield-dev の .github/workflows/wholesale-keepalive.yml（原本は 問屋商品マスター/app/portal/）
+# URL と publishable key は画面（wholesale/config.js）にも載っている公開してよい値。秘密の鍵は使わない
+name: wholesale-keepalive
+on:
+  schedule:
+    - cron: '17 0 * * *'   # 毎日 9:17（日本時間）
+  workflow_dispatch: {}
+permissions: {}
+concurrency:
+  group: wholesale-keepalive
+  cancel-in-progress: false
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 生存確認（データは返さない）
+        env:
+          WS_URL: https://vzyswiqplxmvpibaoxcq.supabase.co
+          WS_KEY: sb_publishable_69FUBvb-nnQ8v7AzGN-Gkw_tW8r0wqm
+        run: |
+          for i in 1 2 3; do
+            body=$(curl -sS --max-time 30 -X POST "$WS_URL/rest/v1/rpc/ws_ping" \
+                   -H "apikey: $WS_KEY" -H "Content-Type: application/json" -d '{"p":{}}' || true)
+            if echo "$body" | grep -Eq '^\{"success": ?true\}$'; then echo "ok ($i): $body"; exit 0; fi
+            echo "retry $i: $body"
+            sleep 60
+          done
+          echo "::error::問屋商品マスターの Supabase に届きません。一時停止していたら Supabase の画面で Restore してください"
+          exit 1
