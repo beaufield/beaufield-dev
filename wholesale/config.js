@@ -6,6 +6,6 @@ window.WS_CONFIG = {
   publishableKey: 'sb_publishable_69FUBvb-nnQ8v7AzGN-Gkw_tW8r0wqm',
   env: '',                                         // 画面の上に出す表示。本番では空文字にする
   auth: 'portal',                                  // ポータルのログインで入る
-  gasUrl: 'https://script.google.com/macros/s/AKfycbzfXNg50rhpvoQUot-2b0KmP8AFpXgmxuWhv6VZ_-ZhiNmUKVy5B2F69qkZ1-s7mMUQEA/exec',   // 発注アプリGAS（試験用の入口・版78。確認後に本番のURLへ替える）
+  gasUrl: 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec',   // 発注アプリGASの公開URL（在庫検索と同じ）
   portalUrl: 'https://beaufield.github.io/beaufield-dev/'
 };
