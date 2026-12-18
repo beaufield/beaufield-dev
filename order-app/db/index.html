@@ -772,6 +772,24 @@
     .prop-item-actions { margin-left: auto; display: flex; gap: 6px; flex-shrink: 0; }
     .prop-excl-btn    { padding: 4px 8px; font-size: 11px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text-light); cursor: pointer; white-space: nowrap; }
     .prop-eol-btn     { padding: 4px 8px; font-size: 11px; border: 1px solid #ffab91; border-radius: 6px; background: #fff3e0; color: #bf360c; cursor: pointer; white-space: nowrap; }
+    /* 在庫違いの記録と在庫調整待ちの一覧（v1.113.0） */
+    .stock-check-note  { display: flex; gap: 8px; align-items: flex-start; justify-content: space-between; margin: 6px 0; padding: 7px 9px; font-size: 12px; line-height: 1.5; border-radius: 6px; background: #e3f2fd; color: #0d3c61; }
+    .stock-check-sub   { display: block; font-size: 12px; font-weight: 400; color: var(--text-light); line-height: 1.5; margin-top: 3px; }
+    .stock-check-warn  { font-size: 12px; font-weight: 700; color: #b23c00; line-height: 1.5; margin-top: 4px; }
+    .stock-check-diff  { font-size: 20px; white-space: nowrap; color: var(--text); }
+    .stock-check-message:not(:empty) { font-size: 13px; line-height: 1.5; margin-bottom: 6px; }
+    #prop-stock-checks summary { font-size: 14px; font-weight: 700; cursor: pointer; padding: 4px 0; }
+    #prop-stock-checks summary .stock-check-warn { margin-left: 8px; }
+    .stock-check-row   { padding: 10px 0; border-top: 1px solid var(--border); font-size: 14px; }
+    .stock-check-head  { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; font-weight: 600; line-height: 1.4; }
+    .stock-check-head label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; font-size: 14px; color: var(--text); }
+    .stock-check-row input[type=checkbox], .stock-check-acts input[type=checkbox] { width: 20px; height: 20px; flex-shrink: 0; }
+    .stock-check-acts  { display: flex; gap: 8px; justify-content: flex-end; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+    .stock-check-acts > label { margin-right: auto; display: flex; gap: 8px; align-items: center; font-size: 13px; }
+    .stock-check-acts button:disabled, #modal-stock-check button:disabled { opacity: .45; cursor: default; }
+    .prop-item.prop-held { border-left: 3px solid #64b5f6; padding-left: 8px; }
+    .prop-item.prop-held .prop-item-stats { opacity: .55; }
+    .stock-check-save  { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
     .prop-group-summary { font-size: 13px; font-weight: 700; text-align: right; margin-top: 10px; color: var(--text); }
     /* 最低発注金額チェック（v1.72.0・表示のみ。発注操作は止めない） */
     .min-order         { display: block; font-size: 12px; font-weight: 700; border-radius: 6px; padding: 6px 8px; }
@@ -1307,6 +1325,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 <div class="screen" id="screen-proposal">
   <div id="prop-kpi"></div>
   <div id="prop-urgent"></div>
+  <div id="prop-stock-checks"></div>
   <!-- v1.98.0-db: 普段は使わないので折りたたみ（既定は閉じる）。中の入力・計算の仕組みは変えていない -->
   <details class="card ai-order-card" id="ai-order-card" style="display:none;padding:14px">
     <summary class="ai-order-summary"><h3>今回の条件から発注候補を作る</h3></summary>
@@ -1626,6 +1645,31 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
   </div>
 </div>
 
+<!-- モーダル: 在庫違いの記録（v1.113.0） -->
+<div class="modal-overlay" id="modal-stock-check">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="stock-check-title">
+    <div class="modal-title" id="stock-check-title">在庫違いを記録</div>
+    <div id="stock-check-name" style="font-size:14px;font-weight:600;margin:8px 0 12px;padding:9px 12px;background:var(--bg);border-radius:8px;line-height:1.4"></div>
+    <div style="font-size:14px;margin-bottom:10px">アプリの帳簿在庫 <b id="stock-check-book"></b>（前夜0時ごろの値）</div>
+    <div class="form-group">
+      <label for="stock-check-actual">実際の在庫数</label>
+      <input type="text" id="stock-check-actual" inputmode="numeric" autocomplete="off" maxlength="6" oninput="document.getElementById('stock-check-status').textContent='';renderStockCheckDraft()">
+      <div id="stock-check-hint" class="stock-check-sub"></div>
+    </div>
+    <div id="stock-check-result" aria-live="polite" style="font-size:14px;margin-bottom:10px"></div>
+    <div class="form-group">
+      <label for="stock-check-memo">メモ（任意）</label>
+      <input type="text" id="stock-check-memo" maxlength="200" autocomplete="off">
+    </div>
+    <div id="stock-check-status" class="stock-check-warn" role="status"></div>
+    <div class="stock-check-save">
+      <button type="button" class="btn btn-primary" id="stock-check-hold" onclick="saveStockCheck(true)">発注を保留して保存</button>
+      <button type="button" class="btn btn-outline" id="stock-check-keep" onclick="saveStockCheck(false)">記録だけ保存（発注は続ける）</button>
+      <button type="button" class="btn btn-secondary" onclick="closeModal('modal-stock-check')">閉じる</button>
+    </div>
+  </div>
+</div>
+
 <!-- ローディング -->
 <div class="loading-overlay" id="loading-overlay">
   <div class="loading-box">
@@ -1663,7 +1707,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.112.0-db';
+const APP_VERSION    = 'v1.113.0-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -8476,6 +8520,7 @@ function renderPropItem(p, code, delayedByCode, orderedByCode) {
     ? `<div class="prop-pending-warn">⚠️ ${delayed.orderDate.slice(5)}に${delayed.qty}個発注済み（仕入計上の見込み日を${delayed.overdueDays}日超過・未入荷の可能性）</div>`
     : '';
   const itemKey = code + '|' + p.code;
+  const held = stockHold(p.code); // 在庫違いで保留中。チェック・数量とも操作させない
   // 参考行＝提案対象外だが在庫が推奨を下回った商品。チェックOFF・グレー表示で
   // 金額合計には入らないが、拾いたい時はチェックすれば通常どおり発注へ送れる
   const refBadge = p.refOnly && !p.groupId ? `<span class="prop-badge ref">${p.pendingCovered ? '📦 入荷確認' : '📎 参考'}</span>` : '';
@@ -8504,7 +8549,7 @@ function renderPropItem(p, code, delayedByCode, orderedByCode) {
         : (p.groupId && qty <= 0 && mgIsShort(p)
             ? `<span class="prop-badge tier-${stockNeg || (parseFloat(p.stock)||0) + (parseFloat(p.onOrder)||0) <= 0 ? '欠品' : '切迫'}">⚠️ 不足</span>`
             : ''));
-  const chips = p.groupId || caseRule
+  const chips = held ? '' : p.groupId || caseRule
     ? `<button type="button" class="prop-qty-chip" onclick="setPropQtyDelta(this,${-step})">−${step}</button>
        <button type="button" class="prop-qty-chip" onclick="setPropQtyDelta(this,${step})">＋${step}</button>`
     : PROP_QTY_CHIPS.map(v => `<button type="button" class="prop-qty-chip${qty === v ? ' active' : ''}" onclick="setPropQty(this,${v})">${v}</button>`).join('');
@@ -8514,16 +8559,16 @@ function renderPropItem(p, code, delayedByCode, orderedByCode) {
   // ただし「📌 今回は入れない」と人が明示的に決めた行は、不足していてもグレーのままにする。
   // 発注済み（ordered）は種別を問わず常にグレー（v1.62.0）。ただし分析より前の発注は
   // 「その分を引いてもまだ足りない残り」を出している行なので、グレーにしない（v1.70.0）
-  const isGrey = (!!ordered && !orderedReflected) || (p.groupId ? (qty <= 0 && (pinned || !mgIsShort(p))) : p.refOnly);
+  const isGrey = !held && ((!!ordered && !orderedReflected) || (p.groupId ? (qty <= 0 && (pinned || !mgIsShort(p))) : p.refOnly));
   // 分析より前に発注済みの行に出す説明。「昨日頼んだのにまた出てきた＝二重発注では？」という
   // 誤解をその場で解くための一文（v1.70.0）
   const reflectedNote = orderedReflected
     ? `<div class="prop-pending-info">✅ ${fmtOrderDate(ordered.orderDate)}に${ordered.qty}個発注済み。その分を差し引いても、まだ${qty}個足りません</div>`
     : '';
   return `
-  <div class="prop-item${isGrey ? ' prop-ref' : ''}" data-code="${escHtml(p.code)}" data-unit-cost="${unitCost}" data-mg-unit="${step}" data-mg-sub="${escAttr(mgSub.key)}" data-mg-step="${mgSub.step}" data-min-count="${minOrderCountsFor(code, p.code, p.name, p.groupId) ? 1 : 0}">
+  <div class="prop-item${isGrey ? ' prop-ref' : ''}${held ? ' prop-held' : ''}" data-code="${escHtml(p.code)}" data-unit-cost="${unitCost}" data-mg-unit="${step}" data-mg-sub="${escAttr(mgSub.key)}" data-mg-step="${mgSub.step}" data-min-count="${minOrderCountsFor(code, p.code, p.name, p.groupId) ? 1 : 0}">
     <div class="prop-item-top">
-      <input type="checkbox" class="prop-check" data-key="${escAttr(itemKey)}" ${propUncheckedItems.has(itemKey) ? '' : 'checked'}>
+      <input type="checkbox" class="prop-check" data-key="${escAttr(itemKey)}" ${held ? 'disabled' : propUncheckedItems.has(itemKey) ? '' : 'checked'}>
       <div class="prop-item-name">${escHtml(p.name)}
         <div class="prop-item-code">${escHtml(p.code)}<span class="prop-badge ${badgeCls}">${escHtml(p.pattern)}</span>${abcBadge}${concBadge}${tierBadge}${refBadge}${stuckBadge}${orderedBadge}</div>
       </div>
@@ -8532,11 +8577,12 @@ function renderPropItem(p, code, delayedByCode, orderedByCode) {
         <button class="prop-eol-btn" ${orderAction('markEol', p.code, p.name)}>🔚 終売</button>
       </div>
     </div>
-    ${deferralControl(p.code,p.supplierCode)}
+    ${stockCheckNote(p.code,true)}${deferralControl(p.code,p.supplierCode)}
     ${stockNeg ? `<div class="prop-pending-warn">⚠️ 在庫マイナス（${p.stock}）：欠品・バックオーダー中の可能性</div>` : ''}
     <div class="prop-item-stats">
       <span>在庫 <b style="${stockNeg ? 'color:var(--danger)' : ''}">${p.stock}</b> ${onOrder}→ ${propRopLabel(p)}推奨 <b>${p.recommended ?? '—'}</b></span>
-      <span>発注数 <input type="number" class="prop-qty" value="${qty}" min="0" step="${step}">${caseRule?`（1${adjustmentRule.unitLabel||'ケース'}=${step}個）`:''}</span>
+      ${stockCheckButton(p)}
+      <span>発注数 <input type="number" class="prop-qty" value="${qty}" min="0" step="${step}"${held ? ' disabled' : ''}>${caseRule?`（1${adjustmentRule.unitLabel||'ケース'}=${step}個）`:''}</span>
       <span class="prop-qty-chips">${chips}</span>
       <button type="button" class="prop-lot-btn" ${orderAction('openLotModal', p.code, p.name)}>最低発注数 ${p.lot} ✏️</button>
       <span class="prop-item-amount">${formatItemAmount(unitCost, qty)}</span>
@@ -8590,7 +8636,9 @@ function renderUrgentItemCard(p, delayedByCode) {
     <div class="prop-item-stats">
       <span>在庫 <b style="${stock < 0 ? 'color:var(--danger)' : ''}">${p.stock}</b> → ${propRopLabel(p)}推奨 <b>${p.recommended}</b></span>
       <span>直近実需要 <b>${recentDemand}</b>個/月</span>
+      ${stockCheckButton(p)}
     </div>
+    ${stockCheckNote(p.code,true)}
     ${note ? `<div class="prop-note">${escHtml(note)}</div>` : ''}
     ${delayWarn}
     <button type="button" class="btn btn-outline btn-sm prop-urgent-jump" ${orderAction('jumpToSupplierGroup', p.supplierCode)}>🛒 ${escHtml(supplierName)}のカードへ移動して発注</button>
@@ -8621,7 +8669,7 @@ function renderProposalUrgent() {
   const seen = new Set();
   const items = [];
   (proposalsData.proposals || []).forEach(p => {
-    if (p.groupId) return;
+    if (p.groupId || stockHold(p.code)) return; // 在庫違いで保留中の商品は「在庫調整待ち」の一覧で扱う
     if (propHiddenByMajorFilter(p.supplierCode, '')) return; // 5社は「…も表示」のときだけ（v1.98.0-db）
     const stock = parseFloat(p.stock) || 0;
     const onOrder = parseFloat(p.onOrder) || 0;
@@ -8679,15 +8727,21 @@ function acceptDeferrals(result) {
   deferralItems = items;
   return items;
 }
+// 見送り理由と在庫違いの保留を必ず一緒に読む（どちらかが欠けたら失敗＝AI相談などは止まる）
 async function readDeferrals() {
-  return acceptDeferrals(await dbRpc('get_proposal_deferrals',{}));
+  const [items] = await Promise.all([dbRpc('get_proposal_deferrals',{}).then(acceptDeferrals),readStockChecks()]);
+  return items;
 }
-function itemDeferral(code,supplier) {
+function savedDeferral(code,supplier) {
   const item = deferralItems?.get(lotCode(code));
   return item && aiOrderSupplierSame(item.supplier,supplier) ? item : null;
 }
+// AI相談・配分調整・カート追加はここだけを見る。在庫違いの保留も「実在庫を確認」の見送りとして扱う
+function itemDeferral(code,supplier) {
+  return stockHold(code) ? {code:lotCode(code),supplier,reason:'inventory'} : savedDeferral(code,supplier);
+}
 function deferralControl(code,supplier) {
-  const item = itemDeferral(code,supplier);
+  const item = savedDeferral(code,supplier);
   if (!item) return '';
   const options = Object.entries(deferralReasons).map(([key,label]) =>
     `<option value="${key}" ${key===item.reason?'selected':''}>${label}</option>`).join('');
@@ -8701,10 +8755,10 @@ async function showQtyDeferral(product,refresh=true) {
   area.replaceChildren();
   if (product.isHandwritten) return;
   try {
-    if (!deferralItems || (refresh && itemDeferral(product.code,product.supplierCD))) await readDeferrals();
-    if (pendingProduct===product) area.innerHTML = deferralControl(product.code,product.supplierCD);
+    if (!deferralItems || !stockChecks || (refresh && (savedDeferral(product.code,product.supplierCD) || stockCheckOf(product.code)))) await readDeferrals();
+    if (pendingProduct===product) area.innerHTML = stockCheckNote(product.code,false) + deferralControl(product.code,product.supplierCD);
   } catch {
-    if (pendingProduct===product) area.textContent='見送り理由を取得できません。商品を開き直してください。';
+    if (pendingProduct===product) area.textContent='見送り理由・在庫違いの保留を取得できません。商品を開き直してください。';
   }
 }
 async function saveDeferral(select) {
@@ -8723,7 +8777,7 @@ async function saveDeferral(select) {
     try {await readDeferrals();} catch {select.value=item.reason;}
   } finally {
     select.disabled=false;
-    const current=itemDeferral(item.code,item.supplier);
+    const current=savedDeferral(item.code,item.supplier);
     if (proposalsLoaded) {
       if (current?.reason) proposalsData.proposals.filter(p=>lotCode(p.code)===item.code)
         .forEach(p=>propUncheckedItems.add(p.supplierCode+'|'+p.code));
@@ -8732,6 +8786,264 @@ async function saveDeferral(select) {
     if (pendingProduct) await showQtyDeferral(pendingProduct,false);
   }
 }
+/* STOCK_CHECKS_BEGIN (v1.113.0-db): 帳簿と実数の差を控え、販売管理へ手入力するまで提案を保留する（DB 0014）。
+   販売管理の在庫は変えない。入力するのは実数ではなく「差」。後日の入力でも、その間の売上・入荷を消さないため。 */
+let stockChecks = null;          // {today, items, byCode}。null＝まだ取得できていない
+let stockCheckError = false;     // 直近の読取に失敗した（古い控えを見せている可能性）
+let stockCheckSeq = 0, stockCheckAccepted = 0;
+let stockCheckDraft = null, stockCheckBusy = false;
+let stockCheckOpen = false, stockCheckDoneOpen = false, stockCheckMessage = '';
+const stockCheckPicked = new Set(); // "id:revision"。別端末で変わった行は自動で外れる
+const STOCK_CHECK_OLD_DAYS = 7;
+
+function acceptStockChecks(result, seq) {
+  if (!result?.success || !Array.isArray(result.items)) throw new Error('在庫違いの控えを取得できません。通信を確認して更新してください。');
+  if (seq < stockCheckAccepted) return; // 保存より前に始めた読取は古いので捨てる
+  stockCheckAccepted = seq;
+  const before = stockChecks?.byCode || new Map();
+  const byCode = new Map(result.items.filter(i => i.status === 'open' || i.waiting).map(i => [lotCode(i.code), i]));
+  stockChecks = { today: result.today, items: result.items, byCode };
+  stockCheckError = false;
+  if (proposalsLoaded && JSON.stringify([...before]) !== JSON.stringify([...byCode])) {
+    applyStockHolds([...before.keys(), ...byCode.keys()].filter(c => !!before.get(c)?.held !== !!byCode.get(c)?.held));
+    renderProposalFilter();
+    reRenderProposalsKeepScroll();
+    updateProposalBadge();
+  }
+  renderStockChecks();
+}
+async function readStockChecks() {
+  const seq = ++stockCheckSeq;
+  try { acceptStockChecks(await dbRpc('get_stock_checks', {}), seq); }
+  catch (e) { stockCheckError = true; renderStockChecks(); throw e; }
+}
+// この商品の未完了の控え（入力済みで翌朝の反映待ちを含む）
+function stockCheckOf(code) { return stockChecks?.byCode.get(lotCode(code)) || null; }
+// 発注提案を保留中なら控えを返す
+function stockHold(code) { const i = stockCheckOf(code); return i?.held ? i : null; }
+
+// 保留が変わった商品のチェックと、まとめ発注の配分を合わせる（再描画は呼び出し側）
+function applyStockHolds(codes) {
+  const target = new Set(codes.map(lotCode)), groups = new Set();
+  if (!target.size) return;
+  const ordered = buildOrderedByCode({ unreflectedOnly: true }), delayed = buildDelayedByCode();
+  proposalsData.proposals.filter(p => target.has(lotCode(p.code))).forEach(p => {
+    const key = p.supplierCode + '|' + p.code, held = stockHold(p.code);
+    if (p.groupId && (!held || mgBaseQty(p.groupId, p) > 0)) groups.add(p.groupId);
+    if (held || p.refOnly || savedDeferral(p.code, p.supplierCode)?.reason || ordered[p.code] || delayed[p.code]) propUncheckedItems.add(key);
+    else propUncheckedItems.delete(key);
+  });
+  groups.forEach(id => {
+    const st = mgStatusById(id);
+    if (st && (st.due || propMgQty[id])) mgRebuild(id, propMgLots[id] || st.lots || 1, true, undefined, true);
+  });
+}
+
+const stockSigned = n => (n > 0 ? '+' : '') + n;
+const stockDay = d => d ? Number(d.slice(5, 7)) + '/' + Number(d.slice(8, 10)) : '';
+function stockCheckDays(item) {
+  return Math.round((Date.parse(stockChecks.today) - Date.parse(item.countedOn || item.createdOn)) / 86400000);
+}
+// 商品カードと数量画面に出す現在の状態
+function stockCheckNote(code, editable) {
+  const i = stockCheckOf(code);
+  if (!i) return '';
+  const who = `${stockDay(i.countedOn || i.createdOn)} ${escHtml(i.countedBy || i.createdBy)}`;
+  const text = i.waiting
+    ? `販売管理に入力済み。新しい在庫が届く翌朝の分析まで${i.held ? '発注を保留します' : 'お待ちください'}`
+    : (i.actual === null ? '実際の数はまだ確認していません' : `帳簿 ${i.book} → 実際 ${i.actual}（差 <b>${stockSigned(i.diff)}</b>）`)
+      + `・${who}<br>${i.held ? '発注は保留中です' : '発注は続けます（保留していません）'}`;
+  return `<div class="stock-check-note"><span>📦 <b>在庫調整待ち</b> ${text}</span>${editable && !i.waiting
+    ? `<button type="button" class="prop-lot-btn" ${orderAction('openStockCheck', i.code, i.name)}>変更</button>` : ''}</div>`;
+}
+function stockCheckButton(p) {
+  return stockCheckOf(p.code) ? '' : `<button type="button" class="prop-lot-btn" ${orderAction('openStockCheck', p.code, p.name)}>📦 在庫違い</button>`;
+}
+
+/* ---- 入力画面 ---- */
+function openStockCheck(code, name) {
+  if (stockCheckBusy) return;
+  if (!stockChecks) { showToast('在庫違いの控えを取得できていません。「🔄 更新」を押してください', 'error'); return; }
+  const item = stockCheckOf(code), p = proposalsData.proposals.find(x => lotCode(x.code) === lotCode(code));
+  if (item?.waiting) { showToast(STOCK_CHECK_ERRORS.WAIT_REFLECT, 'error'); return; }
+  stockCheckDraft = { code, name, item, p, revision: item?.revision || 0, book: Number(item?.currentBook ?? p?.stock ?? 0) || 0 };
+  document.getElementById('stock-check-name').textContent = name;
+  document.getElementById('stock-check-actual').value = '';
+  document.getElementById('stock-check-memo').value = item?.memo || '';
+  document.getElementById('stock-check-hint').textContent = item && item.actual !== null
+    ? `記録済み：帳簿 ${item.book} → 実際 ${item.actual}（差 ${stockSigned(item.diff)}・${stockDay(item.countedOn)}）。数え直したときだけ入力してください。空欄なら記録済みの数を残します`
+    : '数がまだ分からないときは、空欄のまま保存して後で入力できます';
+  document.getElementById('stock-check-status').textContent = '';
+  renderStockCheckDraft();
+  openModal('modal-stock-check');
+  setTimeout(() => document.getElementById('stock-check-actual').focus(), 150);
+}
+// 空欄は null、0以上の整数以外は NaN
+function stockCheckActual() {
+  const raw = document.getElementById('stock-check-actual').value.normalize('NFKC').trim();
+  return raw === '' ? null : /^\d{1,6}$/.test(raw) ? Number(raw) : NaN;
+}
+function renderStockCheckDraft() {
+  const d = stockCheckDraft;
+  if (!d) return;
+  const n = stockCheckActual();
+  document.getElementById('stock-check-book').textContent = d.book;
+  let less = false, html = '';
+  if (Number.isNaN(n)) html = '<span class="stock-check-warn">0以上の整数で入力してください</span>';
+  else if (n !== null) {
+    const diff = n - d.book, need = d.p ? Number(d.p.recommended) - n - Number(d.p.onOrder || 0) : 0;
+    less = diff < 0;
+    html = diff === 0 ? '帳簿と同じ数です。在庫調整は不要です' : `差 <b class="stock-check-diff">${stockSigned(diff)}</b>（販売管理に入力する数）`;
+    if (less || (diff !== 0 && need > 0)) html += `<div class="stock-check-warn">⚠️ ${less ? '実際の在庫が帳簿より少ないため、' : ''}発注が必要な可能性があります${
+      need > 0 ? `。実際の数で計算すると、推奨 ${d.p.recommended}個に約${need}個足りません` : ''}</div>`;
+  }
+  document.getElementById('stock-check-result').innerHTML = html;
+  // 少ないときは「保留」が欠品につながるので、発注を続ける側を目立たせる
+  document.getElementById('stock-check-hold').className = 'btn ' + (less ? 'btn-outline' : 'btn-primary');
+  document.getElementById('stock-check-keep').className = 'btn ' + (less ? 'btn-primary' : 'btn-outline');
+  document.querySelectorAll('#modal-stock-check button,#modal-stock-check input').forEach(el => { el.disabled = stockCheckBusy; });
+}
+const STOCK_CHECK_ERRORS = {
+  CHECK_CHANGED: '別の端末で更新されました。閉じて最新の内容を確認し、もう一度操作してください',
+  WAIT_REFLECT: 'この商品は販売管理に入力済みです。翌朝の分析で新しい在庫になってから記録してください',
+  STOCK_UNKNOWN: 'この商品は帳簿在庫が数字で登録されていないため、記録できません',
+  PRODUCT_NOT_FOUND: '商品マスターに見つからないため、記録できません',
+  NO_DIFF: '帳簿と同じ数です。在庫調整は不要です',
+  NOT_COUNTED: '実際の数が未入力の商品があります。数を入力してから入力済みにしてください',
+  SESSION_INVALID: 'ログインを確認できません。入力内容を控えて、ログインし直してください'
+};
+// 保存する。成功なら空文字、失敗なら画面に出す文言（帳簿が変わっていたときだけ応答そのもの）を返す。
+// 応答が届かなかったときは控えを読み直し、反映済みかを done() で確かめる
+async function stockCheckWrite(name, params, done) {
+  let res = null;
+  try { res = await dbRpc(name, params, { write: true }); } catch { /* 結果不明。下で読み直す */ }
+  if (res?.success) { acceptStockChecks(res, ++stockCheckSeq); return ''; }
+  if (!res || res.error === 'CHECK_CHANGED') {
+    try { await readStockChecks(); } catch { return '保存できたか確認できません。通信を確認して、もう一度操作してください（二重には登録されません）'; }
+    if (!res && done()) return '';
+  }
+  if (res?.error === 'BOOK_CHANGED') return res;
+  return STOCK_CHECK_ERRORS[res?.error] || '保存できませんでした。通信を確認して、もう一度操作してください';
+}
+async function saveStockCheck(hold) {
+  const d = stockCheckDraft, actual = stockCheckActual(), status = document.getElementById('stock-check-status');
+  if (!d || stockCheckBusy) return;
+  if (Number.isNaN(actual)) { status.textContent = '実際の在庫数は0以上の整数で入力してください'; return; }
+  if (actual === d.book) { status.textContent = STOCK_CHECK_ERRORS.NO_DIFF; return; }
+  if (actual === null && !hold && !d.item) { status.textContent = '発注を続けて記録だけ残すときは、実際の数を入力してください'; return; }
+  const memo = document.getElementById('stock-check-memo').value.trim();
+  stockCheckBusy = true; renderStockCheckDraft(); status.textContent = '保存しています…';
+  let error;
+  try {
+    error = await stockCheckWrite('save_stock_check', { code: d.code, revision: d.revision, book: d.book, actual, hold, memo }, () => {
+      const i = stockCheckOf(d.code);
+      return i?.revision === d.revision + 1 && i.hold === hold && i.memo === memo && (actual === null || i.actual === actual);
+    });
+  } finally { stockCheckBusy = false; }
+  if (error?.error === 'BOOK_CHANGED') {
+    d.book = Number(error.book);
+    error = `帳簿在庫が最新の値（${d.book}）に更新されていました。差を確認して、もう一度保存してください`;
+  }
+  renderStockCheckDraft(); renderStockChecks();
+  status.textContent = error;
+  if (error) return; // 入力した数とメモは残す
+  closeModal('modal-stock-check');
+  const i = stockCheckOf(d.code), regrouped = hold && d.p?.groupId && mgStatusById(d.p.groupId)?.due;
+  showToast(`在庫違いを記録しました${i?.diff ? `（差 ${stockSigned(i.diff)}）` : ''}。${hold ? '発注は保留します' : '発注はそのまま続けます'}${
+    regrouped ? '。まとめ発注は残りの商品で組み直しました' : ''}`, 'success');
+}
+
+/* ---- 一覧（在庫調整待ち） ---- */
+async function closeStockChecks(ids, status) {
+  if (stockCheckBusy) return;
+  const items = stockChecks.items.filter(i => ids.includes(i.id));
+  if (!items.length) return;
+  if (status === 'cancelled' && !confirm(`「${items[0].name}」の在庫違いの記録を取り消します。\n販売管理には入力しない場合だけ取り消してください。`)) return;
+  if (status === 'done' && items.length > 1 && !confirm(`${items.length}件を「入力済み」にします。\n販売管理への入力はすべて終わりましたか？`)) return;
+  stockCheckBusy = true; stockCheckMessage = '保存しています…'; renderStockChecks();
+  let error;
+  try {
+    error = await stockCheckWrite('close_stock_checks', { status, items: items.map(i => ({ id: i.id, revision: i.revision })) }, () =>
+      items.every(x => { const i = stockChecks.items.find(y => y.id === x.id); return status === 'cancelled' ? !i : i?.status === status; }));
+  } finally { stockCheckBusy = false; }
+  const label = items.length > 1 ? items.length + '件' : `「${items[0].name}」`;
+  stockCheckMessage = error ? '⚠️ ' + error
+    : status === 'done' ? `✅ ${label}を入力済みにしました。保留中の商品は、翌朝の分析で新しい在庫になってから発注提案に戻ります`
+    : status === 'open' ? `${label}を在庫調整待ちに戻しました` : `${label}の記録を取り消しました`;
+  renderStockChecks();
+}
+function toggleStockCheckPick(key, on) { if (on) stockCheckPicked.add(key); else stockCheckPicked.delete(key); renderStockChecks(); }
+function stockCheckPickAll(on) {
+  stockCheckPicked.clear();
+  if (on) stockChecks.items.filter(i => i.status === 'open' && i.actual !== null).forEach(i => stockCheckPicked.add(i.id + ':' + i.revision));
+  renderStockChecks();
+}
+function stockCheckWarnings(i) {
+  const out = [], days = stockCheckDays(i);
+  if (i.actual !== null && i.currentBook !== null && i.currentBook !== i.book) out.push(i.currentBook - i.book === i.diff
+    ? [true, `帳簿がちょうど差の分（${i.book} → ${i.currentBook}）動いています。すでに販売管理へ入力していないか確認してください`]
+    : [false, `記録後に帳簿が ${i.book} → ${i.currentBook} に動きました。差 ${stockSigned(i.diff)} のまま入力します`]);
+  if (i.actual !== null && i.countedOn.slice(0, 7) < stockChecks.today.slice(0, 7))
+    out.push([true, '月をまたいでいます。月末の棚卸しで実数を入れた商品なら、入力せずに取り消してください（二重の補正になります）']);
+  if (days >= STOCK_CHECK_OLD_DAYS) out.push([true, `記録から${days}日たっています。数え直すか、早めに入力してください`]);
+  return out.map(([warn, text]) => `<div class="${warn ? 'stock-check-warn' : 'stock-check-sub'}">${warn ? '⚠️ ' : ''}${text}</div>`).join('');
+}
+function renderStockChecks() {
+  const wrap = document.getElementById('prop-stock-checks');
+  if (!wrap) return;
+  const failed = stockCheckError ? `<div class="stock-check-warn">⚠️ 在庫違いの控えを取得できません。保留中の商品が提案に混ざっている可能性があります
+    <button type="button" class="btn btn-outline btn-sm" ${orderAction('refreshStockChecks')}>再取得</button></div>` : '';
+  const items = stockChecks?.items || [];
+  const order = (a, b) => a.supplierName.localeCompare(b.supplierName, 'ja') || a.shelf.localeCompare(b.shelf, 'ja') || a.code.localeCompare(b.code);
+  const open = items.filter(i => i.status === 'open').sort(order);
+  const done = items.filter(i => i.status === 'done').reverse();
+  const keys = new Set(open.filter(i => i.actual !== null).map(i => i.id + ':' + i.revision));
+  [...stockCheckPicked].forEach(k => { if (!keys.has(k)) stockCheckPicked.delete(k); });
+  if (!items.length && !stockCheckMessage) { wrap.innerHTML = failed && `<div class="card">${failed}</div>`; return; }
+  const off = stockCheckBusy ? 'disabled' : '', today = stockChecks.today;
+  const sub = i => `${escHtml(i.code)}${i.shelf ? '・棚' + escHtml(i.shelf) : ''}・${escHtml(resolveSupplierName(i.supplier, i.supplierName))}`;
+  const rows = open.map(i => {
+    const key = i.id + ':' + i.revision, counted = i.actual !== null;
+    return `<div class="stock-check-row">
+      <div class="stock-check-head">
+        <label>${counted ? `<input type="checkbox" ${off} ${stockCheckPicked.has(key) ? 'checked' : ''} ${orderChangeAction('toggleStockCheckPick', key)}>` : ''}
+          <span>${escHtml(i.name)}<span class="stock-check-sub">${sub(i)}</span></span></label>
+        <b class="stock-check-diff">${counted ? stockSigned(i.diff) : '未確認'}</b>
+      </div>
+      <div class="stock-check-sub">${counted ? `帳簿 ${i.book} → 実際 ${i.actual}${escHtml(i.unit)}` : '実際の数を確認してください'} ／ 最新の帳簿 ${i.currentBook ?? '不明'} ／ ${i.hold ? '発注は保留中' : '発注は続ける'}</div>
+      ${stockCheckWarnings(i)}
+      <div class="stock-check-sub">記録 ${stockDay(i.countedOn || i.createdOn)} ${escHtml(i.countedBy || i.createdBy)}${i.memo ? '・' + escHtml(i.memo) : ''}</div>
+      <div class="stock-check-acts">
+        <button type="button" class="btn btn-outline btn-sm" ${off} ${orderAction('closeStockChecks', [i.id], 'cancelled')}>取り消す</button>
+        <button type="button" class="btn btn-outline btn-sm" ${off} ${orderAction('openStockCheck', i.code, i.name)}>${counted ? '変更' : '数を入力'}</button>
+        ${counted ? `<button type="button" class="btn btn-primary btn-sm" ${off} ${orderAction('closeStockChecks', [i.id], 'done')}>入力済みにする</button>` : ''}
+      </div>
+    </div>`;
+  }).join('');
+  const lastDay = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 0)).getUTCDate();
+  const monthEnd = Number(today.slice(8)) >= lastDay - 4
+    ? '<div class="stock-check-warn">⚠️ 月末の棚卸しが近づいています。棚卸しの前に、すべて入力済みか取り消しにしてください</div>' : '';
+  const old = open.filter(i => stockCheckDays(i) >= STOCK_CHECK_OLD_DAYS).length;
+  const picked = open.filter(i => stockCheckPicked.has(i.id + ':' + i.revision)).map(i => i.id);
+  const doneRows = done.map(i => `<div class="stock-check-row"><div class="stock-check-head"><span>${escHtml(i.name)}<span class="stock-check-sub">${sub(i)}<br>入力済み ${stockDay(i.closedOn)} ${escHtml(i.closedBy)} ／ 最新の帳簿 ${i.currentBook ?? '不明'}${i.waiting ? '（翌朝の反映待ち）' : ''}</span></span>
+    <b class="stock-check-diff">${stockSigned(i.diff)}</b></div><div class="stock-check-acts"><button type="button" class="btn btn-outline btn-sm" ${off} ${orderAction('closeStockChecks', [i.id], 'open')}>戻す</button></div></div>`).join('');
+  wrap.innerHTML = `<div class="card">${failed}
+    <div class="stock-check-message" role="status">${escHtml(stockCheckMessage)}</div>
+    <details id="stock-check-list" ${stockCheckOpen ? 'open' : ''}>
+      <summary>📦 在庫調整待ち（${open.length}件）${old ? `<span class="stock-check-warn">⚠️ ${STOCK_CHECK_OLD_DAYS}日以上 ${old}件</span>` : ''}</summary>
+      ${open.length ? `<div class="stock-check-sub">右の数字が、販売管理の在庫調整に入力する<b>差</b>です。帳簿は前夜0時ごろの値なので、記録した日に出荷・入荷があった商品は、入力前に販売管理の動きを確認してください</div>${monthEnd}`
+      : '<div class="stock-check-sub">入力待ちの商品はありません</div>'}
+      ${keys.size ? `<div class="stock-check-acts"><label><input type="checkbox" ${off} ${picked.length === keys.size ? 'checked' : ''} ${orderChangeAction('stockCheckPickAll')}> すべて選ぶ</label>
+        <button type="button" class="btn btn-primary btn-sm" ${off || (picked.length ? '' : 'disabled')} ${orderAction('closeStockChecks', picked, 'done')}>選んだ${picked.length}件を入力済みにする</button></div>` : ''}
+      ${rows}
+      ${done.length ? `<details id="stock-check-done" ${stockCheckDoneOpen ? 'open' : ''}><summary>入力済み（30日以内・${done.length}件）</summary>${doneRows}</details>` : ''}
+    </details></div>`;
+  const list = document.getElementById('stock-check-list'), doneList = document.getElementById('stock-check-done');
+  list.ontoggle = () => { stockCheckOpen = list.open; };
+  if (doneList) doneList.ontoggle = () => { stockCheckDoneOpen = doneList.open; };
+}
+/* STOCK_CHECKS_END */
+
 async function loadProposals(force = false) {
   if (proposalsLoading) return false;
   if (proposalsLoaded && !force) { renderProposalList(); return true; }
@@ -8793,9 +9105,11 @@ async function loadProposals(force = false) {
       deadShowCount = 20;
       propMgOpenRest = new Set();
       propMgQty = {};
+      // 在庫違いで保留中の商品を外し、まとめ発注は残りの商品で組み直す
+      applyStockHolds([...(stockChecks?.byCode.values() || [])].filter(i => i.held).map(i => i.code));
       document.getElementById('prop-analyzed-at').textContent =
         proposalsData.analyzedAt ? '分析日時: ' + proposalsData.analyzedAt : '分析結果がまだありません';
-      if (!decisions) document.getElementById('prop-analyzed-at').textContent += ' ／ 見送り理由を取得できません。提案を更新してください。';
+      if (!decisions) document.getElementById('prop-analyzed-at').textContent += ' ／ 見送り理由・在庫違いの保留を取得できません。提案を更新してください。';
       renderProposalKpi();
       renderProposalFilter();
       renderProposalList();
@@ -8827,7 +9141,7 @@ function updateProposalBadge() {
   // タブのバッジは「発注すべき件数」なので参考表示・発注済み（隠している時）は数えない。
   // 「発注済み」＝分析より後の発注だけ（分析前の発注は提案数に反映済みなので数える。v1.70.0）
   const orderedByCode = propHideOrdered ? buildOrderedByCode({ unreflectedOnly: true }) : {};
-  const n = proposalsData.proposals.filter(p => !p.refOnly && !orderedByCode[p.code] &&
+  const n = proposalsData.proposals.filter(p => !p.refOnly && !orderedByCode[p.code] && !stockHold(p.code) &&
     !propHiddenByMajorFilter(p.supplierCode, '')).length;
   badge.style.display = n > 0 ? '' : 'none';
   badge.textContent = n > 99 ? '99+' : String(n);
@@ -8904,8 +9218,8 @@ function renderProposalFilter() {
       // 件数は提案のみ。参考しか無いメーカーは「参考N件」と出して選べる状態は保つ。
       // 発注済みを隠す設定のときは、隠れる商品を件数からも除く（v1.62.0）
       const items = proposalsData.proposals.filter(p => p.supplierCode === code && !orderedByCode[p.code]);
-      const main  = items.filter(p => !p.refOnly).length;
-      const label = main > 0 ? `${main}件` : `参考${items.length}件`;
+      const main  = items.filter(p => !p.refOnly && !stockHold(p.code)).length;
+      const label = main > 0 ? `${main}件` : `${items.some(p => stockHold(p.code)) ? '参考・保留' : '参考'}${items.length}件`;
       return `<option value="${escHtml(code)}">${escHtml(seen[code])} (${label})</option>`;
     });
   sel.innerHTML = '<option value="">-- メーカー: 全て --</option>' + opts.join('');
@@ -9005,10 +9319,12 @@ function renderProposalList() {
     Object.values(groups).forEach(g => {
       if (g.orderedOnly) { g.mainItems = []; g.refCount = 0; g.totalAmount = 0; g.maxStuckDays = 0; return; }
       // 参考表示は「気づくため」の行なので、グループ見出しの件数・数量・金額には含めない
-      g.mainItems = g.items.filter(p => !p.refOnly);
+      // 在庫違いで保留中の行も発注しないので、同じく件数・金額に含めない
+      g.mainItems = g.items.filter(p => !p.refOnly && !stockHold(p.code));
+      g.heldCount = g.items.filter(p => stockHold(p.code)).length;
       // まとめ発注グループ（Phase J）の行は専用ブロックで見せるので、仕入先見出しの
       // 「＋参考N件」には数えない（未配分の商品が全部そこに乗って数字が意味をなさなくなる）
-      g.refCount  = g.items.filter(p => p.refOnly && !p.groupId).length;
+      g.refCount  = g.items.filter(p => p.refOnly && !p.groupId && !stockHold(p.code)).length;
       g.totalAmount = g.mainItems.reduce((s, p) => s + (parseFloat(p.unitCost) || 0) * (p.proposedQty || 0), 0);
       // 滞留の最大日数（v1.58.0）: 見出しに出す・滞留順ソートのキーにする
       g.maxStuckDays = g.items.reduce((m, p) => Math.max(m, p.stuckDays || 0), 0);
@@ -9066,6 +9382,7 @@ function renderProposalList() {
               : `📦 まとめ発注${mgIds.length}系列：発注時期ではありません${mgSkippedCount > 0 ? `（うち${mgSkippedCount}系列見送り中）` : ''}`)
           : `${g.mainItems.length}件${refNote} / 計${totalQty}個 / ${formatYen(totalAmount)}`
             + (mgIds.length > 0 ? `<span style="color:var(--text-light)"> ・📦${mgDue}/${mgIds.length}系列${mgSkippedCount > 0 ? `（${mgSkippedCount}系列見送り中）` : ''}</span>` : ''))
+          + (g.heldCount ? `<span style="color:var(--text-light)"> ・📦在庫調整待ち${g.heldCount}件は保留</span>` : '')
           + hiddenNote;
         // 見出しに最大滞留日数を出す（v1.58.0）: 閉じたままでも急ぎの仕入先が分かるように
         const stuckNote = g.maxStuckDays >= PROP_STUCK_URGENT_DAYS
@@ -9328,6 +9645,10 @@ function mgItemsOf(groupId) {
 // 表示する発注数。優先順位: 「今回は発注しない」見送り中 ＞ 手動固定（ピン）＞ アプリ側で組み直した値 ＞ サーバーの配分結果
 function mgQtyOf(groupId, p) {
   if (propMgSkipped.has(groupId)) return 0; // 見送り中は常に0本（他商品への再配分を止める本体）
+  if (stockHold(p.code)) return 0;          // 在庫違いで保留中（v1.113.0-db）
+  return mgBaseQty(groupId, p);
+}
+function mgBaseQty(groupId, p) {
   const pins = propMgPins[groupId];
   if (pins && pins[p.code] !== undefined) return pins[p.code];
   const o = propMgQty[groupId];
@@ -9508,13 +9829,15 @@ function reRenderProposalsKeepScroll() {
 // 「今すぐ組む」「組み直す」「2ロットにする」「ピン操作による再配分」の共通処理。
 // keepPins=false のときだけ手動固定（ピン）を破棄してゼロから組み直す（「最初から組み直す」用）。
 // changedCode を渡すと、その商品以外で減った分をトーストに出す（ピン操作からの呼び出し用）
-function mgRebuild(groupId, lots, keepPins = true, changedCode) {
+// quiet=true は再描画とトーストを出さない（在庫違いの保留が変わったときの組み直し用）
+function mgRebuild(groupId, lots, keepPins = true, changedCode, quiet = false) {
   if (propMgSkipped.has(groupId)) {
+    if (quiet) return;
     showToast('「今回はこの系列を発注しない」が有効です。解除してから組んでください', 'error');
     return;
   }
   const st = mgStatusById(groupId), cfg = mgConfigById(groupId);
-  if (!st || !cfg) { showToast('発注グループの設定が読み込めていません', 'error'); return; }
+  if (!st || !cfg) { if (!quiet) showToast('発注グループの設定が読み込めていません', 'error'); return; }
   const items = mgItemsOf(groupId);
   // 差分トースト用に、この呼び出し直前の表示値を控えておく（未組成でも proposedQty ベースで取れる）
   const prevQty = {};
@@ -9525,7 +9848,9 @@ function mgRebuild(groupId, lots, keepPins = true, changedCode) {
   const maxLots     = mgMaxLots(cfg);
   const lotCount    = Math.min(Math.max(1, lots || st.lots || 1), maxLots || Infinity);
   const groupBlocks = mgGroupBlocks(st, cfg);
-  const pins = propMgPins[groupId] || {};
+  // 在庫違いで保留中の商品は0本に固定する。手動指定を破棄しても保留は残る（v1.113.0-db）
+  const pins = { ...propMgPins[groupId] };
+  items.forEach(p => { if (stockHold(p.code)) pins[p.code] = 0; });
   const pinBlocks = items.reduce((s,p) => s + (pins[p.code] || 0) / mgUnitFor(cfg,p.name), 0);
   const targetBlocks = mgIsMinimum(cfg)
     ? Math.max(groupBlocks, Math.ceil(lotCount * groupBlocks), Math.ceil(pinBlocks)) : lotCount * groupBlocks;
@@ -9540,6 +9865,7 @@ function mgRebuild(groupId, lots, keepPins = true, changedCode) {
     if ((newQty[p.code] || 0) > 0) propUncheckedItems.delete(key);
     else propUncheckedItems.add(key);
   });
+  if (quiet) return; // 足りない・超えた場合は、系列ブロックの合計表示で分かる
   const placedBlocks = items.reduce((s, p) => s + (newQty[p.code] || 0) / mgUnitFor(cfg, p.name), 0);
   const placedPieces = Object.values(newQty).reduce((s, v) => s + v, 0);
   const placed = Math.round(placedBlocks * mgScale(cfg) * 100) / 100;
@@ -9659,8 +9985,9 @@ function mgIsShort(p) {
 
 function renderMgBlock(groupId, supplierCode, renderItem) {
   const st = mgStatusById(groupId);
-  const items = mgSortByJan(groupId, mgItemsOf(groupId).filter(p => p.supplierCode === supplierCode));
-  if (!st || items.length === 0) return '';
+  const allItems = mgSortByJan(groupId, mgItemsOf(groupId).filter(p => p.supplierCode === supplierCode));
+  if (!st || allItems.length === 0) return '';
+  const heldItems = allItems.filter(p => stockHold(p.code)), items = allItems.filter(p => !stockHold(p.code));
   const cfg   = mgConfigById(groupId);
   const label = mgLabel(st, cfg);          // '本' か 'ケース'
   const unit  = st.groupUnit || 0;         // 発注単位（label の単位で数えた値）
@@ -9752,6 +10079,13 @@ function renderMgBlock(groupId, supplierCode, renderItem) {
       ${shortNoAlloc.map(p => renderItem(p, supplierCode)).join('')}
     </div>` : '';
 
+  // 在庫違いで保留中の商品（v1.113.0-db）。折りたたまずに必ず出す
+  const heldSection = heldItems.length > 0 ? `
+    <div class="prop-mg-short">
+      <div class="prop-mg-short-head">📦 在庫調整待ちのため、今回の配分から外しています（${heldItems.length}件）</div>
+      ${heldItems.map(p => renderItem(p, supplierCode)).join('')}
+    </div>` : '';
+
   // 単独発注グループ（v1.65.0）: この系列だけでカートを作る導線。千代田化学ミルフィのように
   // 系列単独で発注単位を満たせて、他商品と同じ発注書にしない運用の系列に出す
   const soloBtn = mgIsSolo(groupId)
@@ -9789,6 +10123,7 @@ function renderMgBlock(groupId, supplierCode, renderItem) {
     <div class="prop-mg-body">
       ${allocated.map(p => renderItem(p, supplierCode)).join('')}
       ${shortSection}
+      ${heldSection}
       ${propMgOpenRest.has(groupId) ? rest.map(p => renderItem(p, supplierCode)).join('') : ''}
       ${restBtn}
       <div class="prop-mg-total"></div>
@@ -11617,6 +11952,9 @@ const ORDER_ACTION_HANDLERS = Object.freeze({
   toggleInventoryGroup: a => toggleInventoryGroup(a[0]),
   excludeProposal: a => excludeProposal(a[0], a[1]),
   markEol: a => markEol(a[0], a[1]),
+  openStockCheck: a => openStockCheck(a[0], a[1]),
+  closeStockChecks: a => closeStockChecks(a[0], a[1]),
+  refreshStockChecks: () => readStockChecks().catch(() => showToast('在庫違いの控えを取得できません', 'error')),
   openLotModal: a => openLotModal(a[0], a[1]),
   lotSettingsEdit: a => lotSettingsEdit(a[0]),
   lotSettingsRestore: a => lotSettingsRestore(a[0]),
@@ -11664,6 +12002,8 @@ function handleOrderAction(event) {
   if (!Array.isArray(args)) return;
   if (event.type === 'change') {
     if (el.dataset.orderChange === 'mgToggleSkip') mgToggleSkip(args[0], el.checked);
+    if (el.dataset.orderChange === 'toggleStockCheckPick') toggleStockCheckPick(args[0], el.checked);
+    if (el.dataset.orderChange === 'stockCheckPickAll') stockCheckPickAll(el.checked);
     return;
   }
   const action = el.dataset.orderAction;
