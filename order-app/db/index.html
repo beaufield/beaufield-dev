@@ -1663,7 +1663,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.111.1-db';
+const APP_VERSION    = 'v1.112.0-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -6816,7 +6816,9 @@ function getHistoryOrderInfo(orderNo) {
 async function toggleHistoryDetail(el, orderNo) {
   const detailDiv = el.querySelector('.history-detail');
   if (detailDiv.style.display !== 'none') {
-    detailDiv.style.display = 'none'; return;
+    detailDiv.style.display = 'none';
+    detailDiv.showAdjustments?.(false); // 次に開いたときは一覧表示から始める
+    return;
   }
   detailDiv.style.display = 'block';
   if (!detailDiv.querySelector('.spinner')) {
@@ -6841,7 +6843,7 @@ async function toggleHistoryDetail(el, orderNo) {
       const orderInfo2 = getHistoryOrderInfo(orderNo);
       const btnsHtml   = buildHistReOutputBtns(orderNo, orderInfo2 ? orderInfo2.supplierCode : '');
 
-      detailDiv.innerHTML = itemsHtml + btnsHtml;
+      detailDiv.innerHTML = (DATA_BACKEND==='db' ? '<div class="oa-mode"></div>' : '') + itemsHtml + btnsHtml;
       if (DATA_BACKEND==='db') renderHistoryAdjustments(detailDiv,orderNo,res.items);
     } else {
       detailDiv.innerHTML = '<div style="font-size:13px;color:var(--text-light)">明細データがありません</div>';
@@ -13552,6 +13554,11 @@ if(typeof module!=='undefined')module.exports={orderSupplyRows};
 .oa-actions button {flex:1 1 auto}
 .oa-actions details,.oa-actions>p {width:100%;margin:4px 0}
 .oa-actions:not(:empty) { margin:6px 0 12px }
+/* 一覧表示のときは明細の行間を詰めたままにする */
+.history-detail:not([data-adjust-open="1"]) .oa-history:not(:empty) { margin:0 0 4px;font-weight:600;color:#195947 }
+.oa-mode { min-height:44px;display:flex;justify-content:flex-end;align-items:center;font-size:13px;color:var(--text-light) }
+.oa-mode:empty { display:none }
+.oa-mode button { min-height:44px;padding:8px 14px;border:1px solid #78988e;border-radius:9px;background:white;color:#195947;font-size:14px;cursor:pointer }
 </style>
 <dialog id="oa-dialog" aria-labelledby="oa-title">
  <h2 id="oa-title"></h2>
@@ -13636,22 +13643,53 @@ function adjustmentControls(host, row, canEdit, showHistory=false) {
   }
 }
 
+// 履歴は普段は一覧だけを見せ、上のボタンを押した発注だけ訂正・キャンセルの操作を出す。
 async function renderHistoryAdjustments(detail,orderNo,items) {
   detail.dataset.adjustOrder=orderNo;
   const targets = [...detail.querySelectorAll('.oa-history')];
-  if (!targets.length) return;
+  const mode = detail.querySelector('.oa-mode');
+  if (!targets.length || !mode) return;
+  mode.onclick=e=>e.stopPropagation();
+  if (!mode.childElementCount) mode.textContent='入荷状況を確認中…';
   try {
     const info = await dbRpc('get_order_adjustments',{order:orderNo});
     if (detail.dataset.adjustOrder!==orderNo) return;
     if (!info?.success) throw Error();
+    const rows = [];
     for (const row of info.lines) {
       const item=items[row.line-1],host=targets[row.line-1];
       if (!host || !item || lotCode(item.code)!==row.code || Number(item.qty)!==row.original) continue;
-      host.onclick=e=>e.stopPropagation();
-      adjustmentControls(host,row,info.canEdit,true);
+      rows.push([host,row]);
     }
+    const toggle = document.createElement('button');
+    toggle.type='button';
+    const editable = info.canEdit && rows.some(([,row])=>row.remaining>0);
+    const openLabel = editable ? '✏️ 発注数の訂正・キャンセル' : '入荷状況・変更履歴を見る';
+    detail.showAdjustments = open => {
+      detail.dataset.adjustOpen = open ? '1' : '';
+      toggle.textContent = open ? '‹ 一覧表示に戻す' : openLabel;
+      toggle.setAttribute('aria-expanded',String(open));
+      for (const [host,row] of rows) {
+        host.onclick = open ? e=>e.stopPropagation() : null;
+        if (open) { adjustmentControls(host,row,info.canEdit,true); continue; }
+        host.replaceChildren();
+        // 訂正済みの明細だけは、一覧でも今の数量が分かるようにする。
+        if (!row.history?.length) continue;
+        const note=document.createElement('p');
+        note.textContent='→ 調整後 '+row.qty+(row.unit||'')+(row.remaining===0?'（残りの入荷なし）':'');
+        host.append(note);
+      }
+    };
+    toggle.onclick=()=>detail.showAdjustments(detail.dataset.adjustOpen!=='1');
+    // 入荷済みだけの古い発注には、押しても何も出ないボタンを置かない。
+    const useful = rows.some(([,row])=>row.history?.length || (row.eligible && row.remaining!=null) || (info.canEdit && row.remaining>0));
+    mode.replaceChildren(...(useful ? [toggle] : []));
+    detail.showAdjustments(useful && detail.dataset.adjustOpen==='1');
   } catch {
-    targets[0].textContent='数量調整の取得に失敗しました。履歴を開き直してください。';
+    if (detail.dataset.adjustOrder!==orderNo) return;
+    detail.showAdjustments=null;
+    for (const host of targets) host.replaceChildren();
+    mode.textContent='入荷状況を取得できませんでした。この発注を開き直すと再取得します。';
   }
 }
 
