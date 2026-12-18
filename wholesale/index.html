@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>問屋商品マスター</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">問屋商品マスター <span id="env" class="env"></span></div>
+  <div id="who" class="who"></div>
+</header>
+<nav id="tabs" class="tabs" hidden></nav>
+<main id="main">
+  <section id="login" class="login" hidden>
+    <h1>ログイン</h1>
+    <form id="loginForm" autocomplete="on">
+      <label>メールアドレス<input id="email" type="email" autocomplete="username" required></label>
+      <label>パスワード<input id="password" type="password" autocomplete="current-password" required></label>
+      <button type="submit" class="primary">ログイン</button>
+      <p id="loginMsg" class="msg" role="alert"></p>
+    </form>
+    <div id="portalBox" hidden>
+      <p id="portalMsg" class="msg" role="alert"></p>
+      <p><a id="portalLink" class="btn primary" href="#">ポータルを開く</a></p>
+    </div>
+    <p class="note">この画面のデータは社外秘です。端末には保存しません。</p>
+  </section>
+  <section id="view"></section>
+</main>
+<div id="dialog" class="dialog" hidden role="dialog" aria-modal="true">
+  <div class="dialog-box">
+    <p id="dialogText"></p>
+    <label id="dialogCheckWrap" hidden><input id="dialogCheck" type="checkbox" aria-labelledby="dialogCheckText"> <span id="dialogCheckText"></span></label>
+    <div class="dialog-btns"><button id="dialogCancel">やめる</button><button id="dialogOk" class="primary">実行する</button></div>
+  </div>
+</div>
+<div id="toast" class="toast" role="status" hidden></div>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
