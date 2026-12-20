@@ -740,6 +740,20 @@
     .stock-check-message:not(:empty) { font-size: 13px; line-height: 1.5; margin-bottom: 6px; }
     #prop-stock-checks summary { font-size: 14px; font-weight: 700; cursor: pointer; padding: 4px 0; }
     #prop-stock-checks summary .stock-check-warn { margin-left: 8px; }
+    /* SEASON_REVIEW_STYLE */
+    #prop-season { font-size: 13px; line-height: 1.55; color: #24394b; overflow-wrap: anywhere; }
+    #prop-season .season-panel { margin: 0 0 12px; padding: 0 14px; border: 1px solid #c1dcd7; background: white; border-radius: 14px; }
+    #prop-season summary { padding: 12px 0; cursor: pointer; font-weight: 700; font-size: 14px; color: #145e59; }
+    #prop-season summary small { display: block; margin: 3px 0 0 16px; font-weight: 500; font-size: 12px; color: #476173; }
+    #prop-season .season-group { border-top: 1px solid #d8e5e6; }
+    #prop-season .season-row { padding: 10px 0 12px; border-top: 1px dashed #d8e5e6; }
+    #prop-season .season-meta { color: #536b7b; font-size: 12px; margin: 2px 0; }
+    #prop-season .season-row strong { display: block; font-size: 15px; margin: 2px 0 5px; }
+    #prop-season .season-trial, #prop-season .season-alert { padding: 7px 9px; border-radius: 7px; margin: 6px 0; font-weight: 700; background: #e3f5ef; color: #11574a; }
+    #prop-season .season-alert { background: #fff4df; color: #85470e; }
+    #prop-season .season-intro { margin: 0 0 10px; color: #455c6c; }
+    #prop-season .season-mark { font-size: 12px; margin-left: 6px; color: #924d12; }
+    /* END_SEASON_REVIEW_STYLE */
     .stock-check-row   { padding: 10px 0; border-top: 1px solid var(--border); font-size: 14px; }
     .stock-check-head  { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; font-weight: 600; line-height: 1.4; }
     .stock-check-head label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; font-size: 14px; color: var(--text); }
@@ -1286,6 +1300,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
   <div id="prop-kpi"></div>
   <div id="prop-urgent"></div>
   <div id="prop-stock-checks"></div>
+  <div id="prop-season"></div>
   <!-- v1.98.0-db: 普段は使わないので折りたたみ（既定は閉じる）。中の入力・計算の仕組みは変えていない -->
   <details class="card ai-order-card" id="ai-order-card" style="display:none;padding:14px">
     <summary class="ai-order-summary"><h3>今回の条件から発注候補を作る</h3></summary>
@@ -1668,7 +1683,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.114.0-db';
+const APP_VERSION    = 'v1.115.0-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -3560,6 +3575,9 @@ function _dbAssembleProposals(live, staticData) {
   return {
     success: true, proposals, excess, dead, orderGroups: staticData.orderGroups || [],
     groupStatus: staticData.groupStatus || [], kpi: staticData.kpi,
+    seasonContext: Array.isArray(live.effective?.hiddenCodes) && live.effective.lotByCode &&
+      [live.pendingOrders, live.exclusions, live.eol, live.lotOverrides].every(Array.isArray)
+      ? {hidden, lotByCode} : null,
     analyzedAt: staticData.analyzedAt, analysisInputAt: staticData.analysisInputAt,
     inputSeq: staticData.inputSeq, analysisId: live.analysisId,
     exclusions: live.exclusions, eol: live.eol, excessAcks: live.excessAcks, deadAcks: live.deadAcks,
@@ -3900,6 +3918,9 @@ async function persistProductMaster() {
 function renderProductReadState() {
   productMasterLoading = _productRead.phase === 'loading';
   updateMasterBadge();
+  if (currentScreen === 'proposal' && proposalsLoaded && proposalsData.kpi?.current?.seasonReview) {
+    refreshSeasonReview();
+  }
 }
 function loadProductMasterFromGAS() {
   const promise = requestResource(_productRead, 'getProductMaster', 'products', () => productMaster.length > 0, res => {
@@ -8269,6 +8290,138 @@ function toggleShowMajorSuppliers(checked) {
 }
 /* === END PROP MAJOR SUPPLIERS === */
 
+/* SEASON_REVIEW_BEGIN */
+// 12月の同数補充は比較専用。提案配列、合計、見送り、カートには書き込まない。
+function clearSeasonReview() {
+  const panel = document.getElementById('prop-season');
+  if (panel) panel.innerHTML = '';
+}
+function seasonGroups(data, review, ordered, after, filter) {
+  const groups = {early:[], gap:[], incoming:[], quiet:[], paper:[], fast:[], other:[]};
+  const blocked = new Set([...data.exclusions, ...data.eol, ...cartItems].map(x=>lotCode(x.code)));
+  const cartJans = new Set(cartItems.map(x=>x.janCode).filter(Boolean));
+  const mastersByCode = new Map(productMaster.map(x=>[lotCode(x.code), x]));
+  const proposed = new Map(data.proposals.map(x=>[lotCode(x.code), x]));
+  const {hidden, lotByCode} = data.seasonContext;
+  const seen = new Set();
+  for (const r of review.rows) {
+    const c = lotCode(r.code), supplier = String(r.supplierCode);
+    if (!/^\d{6}$/.test(c) || !supplier || (filter && supplier !== filter)) continue;
+    if (seen.has(c)) throw new Error('確認欄の商品が重複しています');
+    seen.add(c);
+    const master = mastersByCode.get(c), p = proposed.get(c);
+    // 未入荷で必要数を満たす監視行は「入荷確認」に限って残す。
+    const monitor = p?.pendingCovered===true && r.onOrder>0;
+    if (hidden.has(c) || blocked.has(c) || itemDeferral(c,supplier)?.reason || stockCheckOf(c) ||
+        after[c] || p?.groupId || (p?.refOnly && !monitor) || master?.discontinued==='廃番' || cartJans.has(master?.jan)) continue;
+    if (master?.supplierCD && !aiOrderSupplierSame(master.supplierCD,supplier)) continue;
+    if (![r.stock,r.onOrder,r.recommended,r.reorderPoint,r.normal,r.shipped,r.expected,r.days,r.customers,r.peak].every(Number.isFinite)
+        || r.onOrder<0 || r.reorderPoint<=0 || r.recommended<r.reorderPoint || r.normal<0) continue;
+    const same = r.equal===true && review.day.slice(5,7)==='12' &&
+        ['カラー2液','紙・手袋等'].includes(r.category) && r.stock+r.onOrder===r.reorderPoint && !r.normal;
+    if ((!monitor && same && p) || !master || propAdjustNum(master.stock)!==r.stock) continue;
+    const lot = ProposalAdjust.isNei(r) ? 6 : SatoOxOrderForm.target(r) ? 12 :
+        Number(lotFind(data.lotOverrides,c)?.lot ?? lotByCode[c] ?? r.lot);
+    if (!Number.isSafeInteger(lot) || lot<1) continue;
+    const pending = !!ordered[c] || r.onOrder>0;
+    const schedule = review.schedules?.[supplier];
+    // 時刻不明・配送エリア未確定の便もある。該当日当日から前倒し数を控える。
+    const closed = schedule && review.day>=schedule.checkpoint;
+    const qty = same && !pending && !closed && r.shipped>0
+      ? Math.ceil((Math.max(r.recommended, r.reorderPoint+1)-r.stock)/lot)*lot : 0;
+    const gap = schedule && Number.isFinite(r.holidayNeed) && r.holidayNeed>r.stock+r.onOrder+r.normal;
+    const group = same ? (pending ? 'incoming' : qty ? 'early' : 'quiet') :
+        gap ? 'gap' : r.category==='紙・手袋等' ? 'paper' : r.fast ? 'fast' : 'other';
+    groups[group].push({r,c,supplier,lot,same,qty,pending,schedule,closed,
+      gap, normal: r.normal, hidden:propHiddenByMajorFilter(supplier,filter)});
+  }
+  for (const items of Object.values(groups)) {
+    items.sort((a,b)=>Number(b.r.fast)-Number(a.r.fast) ||
+      (b.r.shipped-b.r.expected)-(a.r.shipped-a.r.expected) || a.c.localeCompare(b.c));
+  }
+  return groups;
+}
+function seasonItem(x) {
+  const {r,c,lot,same,qty,pending,schedule,closed,normal} = x;
+  let note = '';
+  if (pending) note = '入荷・仕入計上を先に確認';
+  else if (closed && same) note = '年内の受付可否を仕入先に確認';
+  else if (same && !r.shipped) note = '発注点と同数。今月の出荷がないため様子見';
+  else if (qty) {
+    const cost = Number.isFinite(r.unitCost) && r.unitCost>0 ? `（${formatYen(r.unitCost*qty)}）` : '';
+    note = `通常 0 → 前倒し試算 ${qty}${cost}　補充後 ${r.stock+qty}`;
+  }
+  const md = day=>day.slice(5).replace('-','/');
+  const dates = schedule ? `${md(schedule.checkpoint)} ${schedule.note}。年始は${md(schedule.resume)} ${schedule.action}` : '';
+  const holiday = dates && Number.isFinite(r.holidayNeed)
+    ? `再開前日までの出荷見込み ${r.holidayNeed}個${x.gap?'　通常提案を含めても不足の可能性':''}` : '';
+  return `<article class="season-row">
+    <div class="season-meta">${c}　${escHtml(r.category)}　${escHtml(r.supplier)}${x.hidden?'（通常欄で非表示）':''}</div>
+    <strong>${escHtml(r.name)}${r.fast?'<span class="season-mark">出荷増</span>':''}</strong>
+    <div>在庫 ${r.stock} ＋ 未入荷 ${r.onOrder}　発注点 ${r.reorderPoint}　推奨 ${r.recommended}</div>
+    <div>今月 ${r.shipped}個 ／ 平常 ${r.expected}個　${r.days}日・${r.customers}先</div>
+    <div class="season-meta">最大明細 ${r.peak}個　発注単位 ${lot}個${!qty?`　分析時の通常提案 ${escHtml(normal)}個`:''}</div>
+    ${note?`<div class="${qty?'season-trial':'season-alert'}">${note}</div>`:''}
+    ${dates?`<div class="season-meta">${escHtml(dates)}</div>`:''}
+    ${holiday?`<div class="${x.gap?'season-mark':'season-meta'}">${escHtml(holiday)}</div>`:''}
+  </article>`;
+}
+function renderSeasonReview(ordered, after, filter) {
+  const wrap = document.getElementById('prop-season');
+  if (!wrap) return;
+  try {
+    const data = proposalsData, review = data.kpi?.current?.seasonReview;
+    const open = new Set(Array.from(wrap.querySelectorAll('details[open]'),el=>el.dataset.section));
+    wrap.innerHTML = '';
+    if (!review || review.schema!==1 || !Array.isArray(review.rows)) return;
+    if (_productRead.phase!=='ready' || !productMaster.length) {
+      wrap.innerHTML = '<p class="season-alert">季節の確認には最新の商品マスターが必要です。取得状況をご確認ください。</p>';
+      return;
+    }
+    if (!data.seasonContext || !data.deferralsLoaded || stockCheckError || stockChecks?.today!==review.day ||
+        !data.analysisId || review.analysisId!==data.analysisId || !data.analyzedAt?.startsWith(review.day+' ') ||
+        review.day!==_dbJstToday()) {
+      wrap.innerHTML = '<p class="season-alert">季節の確認を休止中です。発注提案を更新してください。</p>';
+      return;
+    }
+    const groups = seasonGroups(data,review,ordered,after,filter);
+    const all = Object.values(groups).flat();
+    if (!all.length) return;
+    const winter = ['11','12'].includes(review.day.slice(5,7));
+    const title = winter ? '年末の補充と出荷ペース' : '今月の出荷ペース';
+    const names = {early:'前倒し候補',gap:'ほかに年始までの在庫を確認',incoming:'発注点と同数・入荷確認',quiet:'発注点と同数・様子見',
+      paper:'そのほかの常備消耗品（紙・手袋等）',fast:'出荷増の業務用品',other:'そのほかのカラー2液'};
+    const details = (key,label,content)=>`<details class="season-group" data-section="${key}" ${open.has(key)||key==='early'?'open':''}>
+        <summary>${label}　${groups[key].length}品</summary>${content}</details>`;
+    const body = Object.keys(groups).filter(k=>groups[k].length).map(k=>
+        details(k,names[k],groups[k].map(seasonItem).join(''))).join('');
+    const focus = review.day.slice(5,7)==='12' ? `前倒し ${groups.early.length}品　年始まで要確認 ${all.filter(x=>x.gap).length}品　` : '';
+    const dates = winter ? '年始まで要確認は、通常提案と未入荷を含めても再開前日までの見込みに届かない商品です。再開後の配送日数は含みません。日程の記載がない仕入先は未確認です。' : '';
+    const period = review.through ? `${review.through.slice(5).replace('-','/')}までの出荷（返品控除前）` : '月初のため今月の集計前';
+    const factor = Number.isFinite(review.factor) ? `全社の月別指数 ${review.factor.toFixed(3)}。` : '';
+    wrap.innerHTML = `<details class="season-panel" data-section="main" ${open.has('main')?'open':''}>
+      <summary>${title}　参考のみ<small>${focus}出荷増 ${all.filter(x=>x.r.fast).length}品</small></summary>
+      <div class="season-intro">発注数やカートには加算しません。${filter?'選択中の仕入先のみ。':'通常欄で非表示の仕入先も含みます。'}
+        ${escHtml(period)}。平常は月平均の日割りです。${escHtml(factor)}${dates}</div>
+      ${body}
+      <div class="season-meta" style="padding:10px 0">出荷増は8日以降、出荷が2日以上、計4個以上で平常の125%以上。前倒しは12月のカラー2液と常備消耗品で、在庫と未入荷の合計が発注点と同数のときに確認します。</div>
+    </details>`;
+  } catch (err) {
+    wrap.innerHTML = '<p class="season-alert">季節の確認を表示できません。通常の提案をご確認ください。</p>';
+  }
+}
+function refreshSeasonReview() {
+  try {
+    renderSeasonReview(buildOrderedByCode(),buildOrderedByCode({unreflectedOnly:true}),
+      document.getElementById('prop-filter-supplier').value);
+  } catch { clearSeasonReview(); }
+}
+document.addEventListener('visibilitychange',()=>{
+  if (document.visibilityState==='visible' && currentScreen==='proposal' && proposalsLoaded &&
+      proposalsData.kpi?.current?.seasonReview) refreshSeasonReview();
+});
+/* SEASON_REVIEW_END */
+
 // 発注先マスターの発注方法に「Web」が含まれるか（このアプリからは出力しない仕入先）
 function isWebSupplier(supplierCode) {
   const sup = masters.suppliers.find(s => s.code === supplierCode);
@@ -8757,7 +8910,7 @@ function acceptStockChecks(result, seq) {
 async function readStockChecks() {
   const seq = ++stockCheckSeq;
   try { acceptStockChecks(await dbRpc('get_stock_checks', {}), seq); }
-  catch (e) { stockCheckError = true; renderStockChecks(); throw e; }
+  catch (e) { stockCheckError = true; renderStockChecks(); clearSeasonReview(); throw e; }
 }
 // この商品の未完了の控え（入力済みで翌朝の反映待ちを含む）
 function stockCheckOf(code) { return stockChecks?.byCode.get(lotCode(code)) || null; }
@@ -8998,6 +9151,8 @@ async function loadProposals(force = false) {
   if (proposalsLoading) return false;
   if (proposalsLoaded && !force) { renderProposalList(); return true; }
   proposalsLoading = true;
+  clearSeasonReview();
+  proposalsData.seasonContext = null;
   const wrap = document.getElementById('prop-list');
   if (!proposalsLoaded) {
     wrap.innerHTML = '<div class="empty-state"><div class="spinner"></div><div style="margin-top:8px">読み込み中...</div></div>';
@@ -9018,6 +9173,7 @@ async function loadProposals(force = false) {
       });
       proposalsData = {
         deferralsLoaded: !!decisions,
+        seasonContext: res.seasonContext,
         proposals:  (res.proposals || []).map(p => ProposalAdjust.isNei(p) ? _dbApplyLot(p,6) : SatoOxOrderForm.target(p) ? _dbApplyLot(p,12) : p),
         analyzedAt: res.analyzedAt || '',
         analysisInputAt: res.analysisInputAt || '',
@@ -9199,6 +9355,7 @@ function renderProposalList() {
   const orderedByCode = buildOrderedByCode();
   const orderedUnreflected = buildOrderedByCode({ unreflectedOnly: true });
   let props = proposalsData.proposals.filter(p => !filter || p.supplierCode === filter);
+  renderSeasonReview(orderedByCode, orderedUnreflected, filter);
   if (propWebFilter === 'onlyWeb')    props = props.filter(p => isWebSupplier(p.supplierCode));
   if (propWebFilter === 'excludeWeb') props = props.filter(p => !isWebSupplier(p.supplierCode));
   // 5社の除外（v1.98.0-db）。隠した件数は参考表示を除いた提案の数で出す
