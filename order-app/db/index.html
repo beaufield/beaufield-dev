@@ -1683,7 +1683,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.115.0-db';
+const APP_VERSION    = 'v1.116.0-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -8341,6 +8341,19 @@ function seasonGroups(data, review, ordered, after, filter) {
   }
   return groups;
 }
+function seasonOutlookHtml(f) {
+  if (!f || ![f.years,f.pace,f.ratio,f.predicted,f.peer,f.normal].every(n=>Number.isFinite(n)&&n>=0)) return '';
+  const growth = Number.isInteger(f.growthYears) && f.growthYears>=0 && f.growthYears<=f.years ? `、うち増加${f.growthYears}年` : '';
+  const source = f.years>=2 ? `商品実績${f.years}年と分類${growth}` : '比較年不足・分類で試算';
+  const trend = !f.steady ? '販売月に偏りあり' :
+    f.normal>0 && f.predicted<=f.normal*.7 && f.peer<=f.normal*.7 ? '通常より少なめの見込み' :
+    f.normal>0 && f.predicted>=f.normal*1.3 && f.peer>=f.normal*1.3 ? '通常より多めの見込み' : '';
+  return `<div style="padding:6px 9px;margin:6px 0;background:#f1f6f9;border-radius:7px">
+    <b>月間予測 ${f.predicted}個</b>　全社指数方式 ${f.normal}個
+    <div class="season-meta">直近 ${f.pace}個 × 季節倍率 ${f.ratio}（${source}）</div>
+    <div class="season-meta">分類の倍率だけなら ${f.peer}個${trend?'　'+trend:''}</div>
+  </div>`;
+}
 function seasonItem(x) {
   const {r,c,lot,same,qty,pending,schedule,closed,normal} = x;
   let note = '';
@@ -8354,12 +8367,13 @@ function seasonItem(x) {
   const md = day=>day.slice(5).replace('-','/');
   const dates = schedule ? `${md(schedule.checkpoint)} ${schedule.note}。年始は${md(schedule.resume)} ${schedule.action}` : '';
   const holiday = dates && Number.isFinite(r.holidayNeed)
-    ? `再開前日までの出荷見込み ${r.holidayNeed}個${x.gap?'　通常提案を含めても不足の可能性':''}` : '';
+    ? `再開前日までの出荷見込み ${r.holidayNeed}個（全社指数方式）${x.gap?'　通常提案を含めても不足の可能性':''}` : '';
   return `<article class="season-row">
     <div class="season-meta">${c}　${escHtml(r.category)}　${escHtml(r.supplier)}${x.hidden?'（通常欄で非表示）':''}</div>
     <strong>${escHtml(r.name)}${r.fast?'<span class="season-mark">出荷増</span>':''}</strong>
     <div>在庫 ${r.stock} ＋ 未入荷 ${r.onOrder}　発注点 ${r.reorderPoint}　推奨 ${r.recommended}</div>
     <div>今月 ${r.shipped}個 ／ 平常 ${r.expected}個　${r.days}日・${r.customers}先</div>
+    ${seasonOutlookHtml(r.outlook)}
     <div class="season-meta">最大明細 ${r.peak}個　発注単位 ${lot}個${!qty?`　分析時の通常提案 ${escHtml(normal)}個`:''}</div>
     ${note?`<div class="${qty?'season-trial':'season-alert'}">${note}</div>`:''}
     ${dates?`<div class="season-meta">${escHtml(dates)}</div>`:''}
@@ -8401,8 +8415,9 @@ function renderSeasonReview(ordered, after, filter) {
     const factor = Number.isFinite(review.factor) ? `全社の月別指数 ${review.factor.toFixed(3)}。` : '';
     wrap.innerHTML = `<details class="season-panel" data-section="main" ${open.has('main')?'open':''}>
       <summary>${title}　参考のみ<small>${focus}出荷増 ${all.filter(x=>x.r.fast).length}品</small></summary>
-      <div class="season-intro">発注数やカートには加算しません。${filter?'選択中の仕入先のみ。':'通常欄で非表示の仕入先も含みます。'}
+      <div class="season-intro">この欄の前倒し数量は発注数やカートに加算しません。${filter?'選択中の仕入先のみ。':'通常欄で非表示の仕入先も含みます。'}
         ${escHtml(period)}。平常は月平均の日割りです。${escHtml(factor)}${dates}</div>
+      ${all.some(x=>x.r.outlook)?'<div class="season-intro">月間予測は直近3か月と6か月の月平均に、例年の同月と直前3か月の比率を反映。12月は9〜11月の平均を上回った年が2回以上あり、直近も継続して売れ、予測が上振れした場合に限り、通常の在庫基準にも反映します。</div>':''}
       ${body}
       <div class="season-meta" style="padding:10px 0">出荷増は8日以降、出荷が2日以上、計4個以上で平常の125%以上。前倒しは12月のカラー2液と常備消耗品で、在庫と未入荷の合計が発注点と同数のときに確認します。</div>
     </details>`;
