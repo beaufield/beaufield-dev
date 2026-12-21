@@ -193,6 +193,14 @@
   table.rep td.pos { color: #1E6B32; font-weight: 700; }
   .scrollx { overflow-x: auto; border-radius: var(--radius); }
 
+  /* 使い方の手順書。計数中の画面を閉じずに上へ重ねる。 */
+  .help { position: fixed; inset: 0; z-index: 85; background: var(--bg); display: flex; flex-direction: column; }
+  .help-top { flex: none; display: flex; align-items: center; justify-content: space-between; min-height: 52px; background: var(--header-bg); color: #fff;
+    padding: env(safe-area-inset-top) 8px 0 14px; font-size: 17px; font-weight: 700; }
+  .help-top button { min-height: 44px; padding: 8px 14px; background: none; border: 0; color: var(--primary); font-weight: 700; }
+  .help iframe { flex: 1; width: 100%; border: 0; }
+  .help-link { display: block; margin: 0 auto 4px; min-height: 44px; padding: 8px 14px; background: none; border: 0; color: #5c4a22; font-size: 15px; text-decoration: underline; }
+
   #printArea { display: none; }
   @media print {
     body > *:not(#printArea) { display: none !important; }
@@ -229,7 +237,7 @@
 <div class="feedback-stack"><div id="band" class="band hidden"></div>
 <div id="shelfReceipt" class="save-receipt hidden" role="status" aria-atomic="true"><strong></strong><span></span></div></div>
 <main id="main"><div class="card"><p class="muted">読み込んでいます…</p></div></main>
-<div class="ver" id="ver"></div>
+<div class="ver"><button type="button" class="help-link" data-act="openHelp">使い方を見る</button><span id="ver"></span></div>
 <div id="bottom" class="bottom hidden"><div class="inner" id="bottomInner"></div></div>
 <div id="sheet" class="sheet hidden"><div class="sheet-bg" id="sheetBg"></div><div class="sheet-body" id="sheetBody"></div></div>
 <div id="modal" class="modal hidden"><div class="modal-box" id="modalBox"></div></div>
@@ -269,6 +277,7 @@
     <button type="button" id="scanSearch">商品検索</button>
   </div>
 </div>
+<div id="help" class="help hidden" role="dialog" aria-label="使い方の手順書"><div class="help-top"><span>使い方</span><button type="button" id="helpClose">閉じる</button></div><iframe id="helpFrame" title="棚卸しアプリの使い方"></iframe></div>
 <div id="toast"></div>
 <div id="printArea"></div>
 
@@ -276,7 +285,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.14.1';
+const APP_VERSION = 'v0.15.0';
 const DISCONTINUE_REQUEST = '廃番変更依頼';
 const requestsDiscontinue = e => e.kind === 'item' && e.qty === 0 && (e.memo || '').split('\n').includes(DISCONTINUE_REQUEST);
 const C = window.StCore;
@@ -899,9 +908,11 @@ const SCREENS = {};
 SCREENS.home = () => {
   setChrome('棚卸し');
   let h = '';
+  const help = '<button class="btn sec" data-act="openHelp">使い方の手順書</button>';
   if (!S.session) {
     h += `<div class="card"><h2>実施中の棚卸しはありません</h2><p class="muted">${isAdmin() ? '下のボタンから始めてください。' : '管理者が始めると自動的に表示されます（15秒ごとに確認）。'}</p></div>`;
     if (isAdmin()) h += `<button class="btn pri" data-act="goStart">新しい棚卸しを始める</button><button class="btn sec" data-act="goHistory">過去の棚卸し</button>`;
+    h += help;
   } else {
     const t = totals();
     const pct = t.total ? Math.round(t.counted / t.total * 100) : 0;
@@ -911,7 +922,7 @@ SCREENS.home = () => {
       <div class="bar"><i style="width:${pct}%"></i></div>
       <div class="muted" style="margin-top:6px">ストック確認: ${S.session.stockCheckedAt ? '済み' : 'まだ'}</div></div>
       <button class="btn pri" data-act="goPlaces">数える</button>
-      <button class="btn sec" data-act="goMylog">自分の記録</button>`;
+      <button class="btn sec" data-act="goMylog">自分の記録</button>${help}`;
     if (isAdmin()) {
       h += `<div class="card"><h2>管理者メニュー</h2>
         <div class="grid2"><button class="btn sec sm" data-act="goReport">進捗・差異</button><button class="btn sec sm" data-act="goClose">確定へ</button>
@@ -1770,6 +1781,18 @@ const ACT = {
   // 管理画面
   repTab: d => { const p = cur().params; p.tab = d.tab; render(); },
   repReload: () => { cur().params.loaded = false; render(); },
+  // 手順書は重ねて表示し、入力中の棚と未送信の記録をそのまま残す。
+  openHelp: () => {
+    const frame = $('helpFrame');
+    let loaded = false;
+    try { loaded = !!frame.contentDocument?.querySelector('main'); } catch {}  // 通信失敗の画面なら読み直す
+    if (!loaded) {
+      if (navigator.onLine === false) return toast('手順書を初めて開くときは通信が必要です', 'error');
+      frame.src = 'help.html?v=' + APP_VERSION;
+    }
+    $('help').classList.remove('hidden');
+    $('helpClose').focus();
+  },
   repItem: d => { const it = S.index && S.index.byCode.get(d.code); if (it) openQty(it, it.shelf === '' ? (S.shelves.some(s => s.shelf === '' && s.inScope) ? '' : STOCK) : it.shelf, 'list'); },
   csvResult, csvOther,
   doClose: async () => {
@@ -1823,6 +1846,7 @@ const ACT = {
     await loadSession(await loadWhoami()); S.stack = [{ name: 'home' }]; toast('実施中に戻しました'); render();
   },
 };
+$('helpClose').onclick = () => $('help').classList.add('hidden');
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
   if (!el || el.disabled) return;
