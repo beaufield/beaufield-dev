@@ -1683,7 +1683,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.116.0-db';
+const APP_VERSION    = 'v1.117.0-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -8301,7 +8301,7 @@ function seasonGroups(data, review, ordered, after, filter) {
   const blocked = new Set([...data.exclusions, ...data.eol, ...cartItems].map(x=>lotCode(x.code)));
   const cartJans = new Set(cartItems.map(x=>x.janCode).filter(Boolean));
   const mastersByCode = new Map(productMaster.map(x=>[lotCode(x.code), x]));
-  const proposed = new Map(data.proposals.map(x=>[lotCode(x.code), x]));
+  const proposed = new Map(data.proposals.filter(x=>!x.satoOxExtra).map(x=>[lotCode(x.code), x])); // 専用欄だけの行は提案として扱わない
   const {hidden, lotByCode} = data.seasonContext;
   const seen = new Set();
   for (const r of review.rows) {
@@ -8640,7 +8640,8 @@ function renderPropItem(p, code, delayedByCode, orderedByCode) {
   const caseRule = adjustmentRule?.kind==='case';
   const caseOverride = caseRule ? lotFind(proposalsData.lotOverrides,p.code) : null;
   const caseLot = caseRule ? Number(caseOverride?caseOverride.lot:p.lot) : 0;
-  const step   = mgCfg ? mgUnitFor(mgCfg, p.name) : caseLot>0 ? caseLot : 1;
+  const ox     = SatoOxOrderForm.target(p); // 12本単位だけ受け付ける
+  const step   = mgCfg ? mgUnitFor(mgCfg, p.name) : caseLot>0 ? caseLot : ox ? SatoOxOrderForm.LOT : 1;
   const mgSub  = mgCfg ? mgSubFor(mgCfg, p.name) : { key: '', step: 1 };   // サイズ別の偶数単位（v1.75.0）
   const qty    = p.groupId ? mgQtyOf(p.groupId, p) : (p.proposedQty || 0);
   // 手動固定（ピン, Phase L）。配分枠バッジ・不足バッジより優先して「これは人が決めた」ことを示す
@@ -8656,7 +8657,7 @@ function renderPropItem(p, code, delayedByCode, orderedByCode) {
   const chips = held ? '' : p.groupId || caseRule
     ? `<button type="button" class="prop-qty-chip" onclick="setPropQtyDelta(this,${-step})">−${step}</button>
        <button type="button" class="prop-qty-chip" onclick="setPropQtyDelta(this,${step})">＋${step}</button>`
-    : PROP_QTY_CHIPS.map(v => `<button type="button" class="prop-qty-chip${qty === v ? ' active' : ''}" onclick="setPropQty(this,${v})">${v}</button>`).join('');
+    : (ox ? [12, 24, 36, 48] : PROP_QTY_CHIPS).map(v => `<button type="button" class="prop-qty-chip${qty === v ? ' active' : ''}" onclick="setPropQty(this,${v})">${v}</button>`).join('');
   // グループ行は「配分ゼロ＝アクション不要」のときだけグレーにする。発注時期前でも
   // 「今すぐ組む」で数量が入った行はチェックONになるので、グレーのままだと食い違う。
   // 在庫が推奨を下回っている行は配分ゼロでもグレーにしない（気づいてほしい行なので）。
@@ -8666,8 +8667,9 @@ function renderPropItem(p, code, delayedByCode, orderedByCode) {
   const isGrey = !held && ((!!ordered && !orderedReflected) || (p.groupId ? (qty <= 0 && (pinned || !mgIsShort(p))) : p.refOnly));
   // 分析より前に発注済みの行に出す説明。「昨日頼んだのにまた出てきた＝二重発注では？」という
   // 誤解をその場で解くための一文（v1.70.0）
+  const covered = !p.groupId && p.recommended != null && (parseFloat(p.stock) || 0) + (parseFloat(p.onOrder) || 0) >= Number(p.recommended);
   const reflectedNote = orderedReflected
-    ? `<div class="prop-pending-info">✅ ${fmtOrderDate(ordered.orderDate)}に${ordered.qty}個発注済み。その分を差し引いても、まだ${qty}個足りません</div>`
+    ? `<div class="prop-pending-info">✅ ${fmtOrderDate(ordered.orderDate)}に${ordered.qty}個発注済み。${covered ? 'その分が届けば足ります' : `その分を差し引いても、まだ${qty}個足りません`}</div>`
     : '';
   return `
   <div class="prop-item${isGrey ? ' prop-ref' : ''}${held ? ' prop-held' : ''}" data-code="${escHtml(p.code)}" data-unit-cost="${unitCost}" data-mg-unit="${step}" data-mg-sub="${escAttr(mgSub.key)}" data-mg-step="${mgSub.step}" data-min-count="${minOrderCountsFor(code, p.code, p.name, p.groupId) ? 1 : 0}">
@@ -8773,7 +8775,7 @@ function renderProposalUrgent() {
   const seen = new Set();
   const items = [];
   (proposalsData.proposals || []).forEach(p => {
-    if (p.groupId || stockHold(p.code)) return; // 在庫違いで保留中の商品は「在庫調整待ち」の一覧で扱う
+    if (p.groupId || p.satoOxExtra || stockHold(p.code)) return; // 在庫違いで保留中の商品は「在庫調整待ち」の一覧で扱う
     if (propHiddenByMajorFilter(p.supplierCode, '')) return; // 5社は「…も表示」のときだけ（v1.98.0-db）
     const stock = parseFloat(p.stock) || 0;
     const onOrder = parseFloat(p.onOrder) || 0;
@@ -9237,6 +9239,7 @@ async function loadProposals(force = false) {
       updateProposalBadge();
       updateDeadBadge();
       renderDeadScreen();
+      satoOxFillProposals(); // 一覧の表示は待たせない
       return true;
     } else {
       const message = res && res.error === 'ANALYSIS_NOT_READY'
@@ -9338,7 +9341,7 @@ function renderProposalFilter() {
     .map(code => {
       // 件数は提案のみ。参考しか無いメーカーは「参考N件」と出して選べる状態は保つ。
       // 発注済みを隠す設定のときは、隠れる商品を件数からも除く（v1.62.0）
-      const items = proposalsData.proposals.filter(p => p.supplierCode === code && !orderedByCode[p.code]);
+      const items = proposalsData.proposals.filter(p => p.supplierCode === code && !p.satoOxExtra && !orderedByCode[p.code]);
       const main  = items.filter(p => !p.refOnly && !stockHold(p.code)).length;
       const label = main > 0 ? `${main}件` : `${items.some(p => stockHold(p.code)) ? '参考・保留' : '参考'}${items.length}件`;
       return `<option value="${escHtml(code)}">${escHtml(seen[code])} (${label})</option>`;
@@ -9446,7 +9449,7 @@ function renderProposalList() {
       g.heldCount = g.items.filter(p => stockHold(p.code)).length;
       // まとめ発注グループ（Phase J）の行は専用ブロックで見せるので、仕入先見出しの
       // 「＋参考N件」には数えない（未配分の商品が全部そこに乗って数字が意味をなさなくなる）
-      g.refCount  = g.items.filter(p => p.refOnly && !p.groupId && !stockHold(p.code)).length;
+      g.refCount  = g.items.filter(p => p.refOnly && !p.groupId && !p.satoOxExtra && !stockHold(p.code)).length;
       g.totalAmount = g.mainItems.reduce((s, p) => s + (parseFloat(p.unitCost) || 0) * (p.proposedQty || 0), 0);
       // 滞留の最大日数（v1.58.0）: 見出しに出す・滞留順ソートのキーにする
       g.maxStuckDays = g.items.reduce((m, p) => Math.max(m, p.stuckDays || 0), 0);
@@ -9496,8 +9499,11 @@ function renderProposalList() {
         const mgDue = mgIds.filter(gid => !propMgSkipped.has(gid) && (mgStatusById(gid) || {}).due).length;
         const mgSkippedCount = mgIds.filter(gid => propMgSkipped.has(gid)).length;
         // 発注済みで隠した件数（v1.62.0）: 見出しに出して「消えたのではなく発注済み」と分かるようにする
-        const hiddenNote = (propHideOrdered && hiddenOrderedBySupplier[code])
-          ? `<span class="prop-group-ordered-note"> ・✅発注済み${hiddenOrderedBySupplier[code]}件を非表示</span>` : '';
+        // ティアーズオキシは発注済みでも専用欄に出すので、隠した件数から除く
+        const oxHidden = satoOxRows(code).filter(p => !g.items.includes(p));
+        const hiddenCount = (hiddenOrderedBySupplier[code] || 0) - oxHidden.length;
+        const hiddenNote = (propHideOrdered && hiddenCount > 0)
+          ? `<span class="prop-group-ordered-note"> ・✅発注済み${hiddenCount}件を非表示</span>` : '';
         const countText = ((g.mainItems.length === 0 && mgIds.length > 0)
           ? (mgSkippedCount === mgIds.length
               ? `📦 まとめ発注${mgIds.length}系列：⏭ すべて見送り中`
@@ -9511,7 +9517,7 @@ function renderProposalList() {
           ? ` <span class="prop-group-stuck-note">⏳最長${g.maxStuckDays}日</span>` : '';
         // 「選択中」の初期値は実際のチェック状態から出す（参考行は既定OFF、ユーザーが外した行もOFF）。
         // 固定値にすると再描画のたびに実際のチェックと食い違うため
-        const checkedItems  = g.items.filter(p => !propUncheckedItems.has(code + '|' + p.code));
+        const checkedItems  = g.items.concat(oxHidden).filter(p => !propUncheckedItems.has(code + '|' + p.code));
         const checkedAmount = checkedItems.reduce((s, p) => s + (parseFloat(p.unitCost) || 0) * (p.proposedQty || 0), 0);
         const isOpen = propOpenGroups.has(code);
         const isWeb = isWebSupplier(code);
@@ -9526,7 +9532,7 @@ function renderProposalList() {
           </div>
           <div class="prop-group-body">
             ${items}
-            ${satoOxProposalControls(code,g.items,renderItem)}
+            ${satoOxProposalControls(code,renderItem)}
             ${propFrameControls(code,g.items,renderItem)}
             <div class="prop-min-order"></div>
             ${propAdjustmentControls(code)}
@@ -11187,12 +11193,21 @@ function prepareProposalCartAddition(supplierCode, incoming, picked) {
 // 提案カード・系列別ボタンから同じ仕入先の入力中カートへは追加する。
 function startOrderWithPicked(supplierCode, picked, toastLabel, checkMerge) {
   if (!picked.length) { showToast('商品にチェックを入れてください', 'error'); return; }
-  const append = cartItems.length > 0 && currentOrder.supplierCode && supplierCode &&
+  const sameSupplier = cartItems.length > 0 && currentOrder.supplierCode && supplierCode &&
     aiOrderSupplierSame(currentOrder.supplierCode, supplierCode);
-  if (append && (savedOrderNo || orderRequestId || savedOrderInactive)) {
+  if (sameSupplier && (savedOrderNo || orderRequestId || savedOrderInactive)) {
     showToast('保存済み・送信中の発注には追加できません。発注画面で状況を確認してください。', 'error');
     return;
   }
+  // ティアーズオキシと他のサトー商品は別々の注文。合算せず、今のカートを空にして始めるかを確かめる。
+  const oxMixed = sameSupplier && satoOxMixed(cartItems, picked);
+  if (oxMixed && (checkMerge || revisionBaseOrderNo)) {
+    const message = `${revisionBaseOrderNo ? '修正中の発注' : 'カート'}に商品が残っています。ティアーズオキシと他のサトー商品は別々に発注してください。`;
+    if (checkMerge) throw new Error(message);
+    showToast(message, 'error');
+    return;
+  }
+  const append = sameSupplier && !oxMixed;
   const date = append ? currentOrder.date : resolveOrderDate();
   let next, changes;
   try {
@@ -11210,7 +11225,9 @@ function startOrderWithPicked(supplierCode, picked, toastLabel, checkMerge) {
     const label = revisionBaseOrderNo ? '修正中の発注' : 'カート';
     if (!confirm(`「${currentOrder.supplierName}」の${label}に${picked.length}件を追加しますか？\n今の${cartItems.length}件は残ります。追加後は${next.length}件です。${extra}${details}`)) return;
   } else {
-    if (cartItems.length && !confirm('カートに商品が残っています。\n破棄して提案から新しい発注を始めますか？')) return;
+    if (cartItems.length && !confirm(oxMixed
+      ? `カートに次の${cartItems.length}件が残っています。\n${cartItems.slice(0, 5).map(i => `・${i.name} ${i.qty}${i.unit || ''}`).join('\n')}${cartItems.length > 5 ? '\n・ほか' : ''}\n\nティアーズオキシと他のサトー商品は同じ注文にできません。\nカートを空にして、選んだ${picked.length}件だけで発注を始めますか？\n（残したいときはキャンセルして、先に発注画面で発注してください）`
+      : 'カートに商品が残っています。\n破棄して提案から新しい発注を始めますか？')) return;
     const supplier = masters.suppliers.find(s => s.code === supplierCode);
     currentOrder = {
       supplierCode, supplierName: supplier ? supplier.name : (picked[0].p.supplierName || ''),
@@ -13710,9 +13727,10 @@ async function reOutputPacificPDF(orderNo) {
       if (!item || item.isHandwritten) throw Error('手書き商品はティアーズオキシの専用注文に含められません');
       const cd=code(item.code), jan=String(item.janCode ?? item.jan ?? '').trim();
       const a=byCode.get(cd), b=jan?byJan.get(jan):null;
-      if ((cd && !a) || (jan && !b) || (a && b && a!==b)) throw Error('商品コードとJANがティアーズオキシの対応表に一致しません');
+      // コードもJANも対象外なら別商品の混在。識別子の食い違いとは分けて知らせる。
+      if (!a && !b) throw Error(`「${String(item.name || cd || jan || '商品名なし').trim()}」はティアーズオキシではありません。専用注文にはオキシ6%・3%だけを入れてください`);
+      if ((cd && !a) || (jan && !b) || (a && b && a!==b)) throw Error(`商品コードとJANがティアーズオキシの対応表に一致しません（コード ${cd || 'なし'}／JAN ${jan || 'なし'}）`);
       const row=a || b;
-      if (!row) throw Error('他のサトー商品とは別の注文にしてください。専用注文にはオキシ6%・3%だけを入れてください');
       if (item.supplierCD && supplier(item.supplierCD)!==SUPPLIER) throw Error('商品の仕入先がサトー（94）ではありません');
       if (item.makerCode && String(item.makerCode).trim()!==row.makerCode) throw Error('メーカー商品コードが一致しません');
       // 商品マスターの「個」はこの帳票の「本」と同じ1パウチを表す。ケースへ換算しない。
@@ -13749,21 +13767,85 @@ let satoOxOutputBusy=false;
 function satoOxGuardCart(items=cartItems, info=currentOrder) {
   return SatoOxOrderForm.guard(items,info.supplierCode,info.date);
 }
-function satoOxProposalControls(supplierCode,items,renderItem) {
+// 提案から外れた側も同じ欄に出す。表示用の行は参考扱い・チェックなしで、自動では発注に入らない。
+function satoOxRows(supplierCode) {
+  if (SatoOxOrderForm.supplier(supplierCode)!==SatoOxOrderForm.SUPPLIER) return [];
+  return SatoOxOrderForm.ROWS.flatMap(r=>proposalsData.proposals.filter(p=>
+    p.supplierCode===supplierCode && SatoOxOrderForm.target(p) && SatoOxOrderForm.code(p.code)===r.code));
+}
+function satoOxMaster(row) {
+  return productMaster.find(m=>SatoOxOrderForm.code(m.code)===row.code &&
+    SatoOxOrderForm.supplier(m.supplierCD)===SatoOxOrderForm.SUPPLIER);
+}
+function satoOxHiddenReason(row) {
+  const has=list=>(list || []).some(x=>SatoOxOrderForm.code(typeof x==='object'?x.code:x)===row.code);
+  if (has(proposalsData.exclusions)) return '提案から除外中です。除外を解除して「更新」を押すと表示します';
+  if (has(proposalsData.eol) || satoOxMaster(row)?.discontinued==='廃番') return '終売の登録があるため表示していません';
+  return '';
+}
+async function satoOxFillProposals() {
+  const data=proposalsData;
+  const sato=data.proposals.find(p=>SatoOxOrderForm.supplier(p.supplierCode)===SatoOxOrderForm.SUPPLIER);
+  if (!sato || !data.analysisId) return;
+  const supplierCode=sato.supplierCode;
+  const missing=()=>SatoOxOrderForm.ROWS.filter(r=>!satoOxRows(supplierCode).some(p=>SatoOxOrderForm.code(p.code)===r.code) && !satoOxHiddenReason(r));
+  if (!missing().length) return;
+  let metrics=[];
+  try {
+    const res=await gasGet({action:'getAiOrderMetrics',supplierCode,analysisId:data.analysisId});
+    if (res?.success===true && res.analysisId===data.analysisId && Array.isArray(res.rows)) metrics=res.rows;
+  } catch(e) { /* 分析値がなくても商品マスターと未入荷の数で表示する */ }
+  if (proposalsData!==data) return; // 読み直し後の一覧へ古い行を足さない
+  for (const row of missing()) {
+    const master=satoOxMaster(row);
+    if (!master) continue;
+    const m=metrics.find(x=>SatoOxOrderForm.code(x.code)===row.code);
+    const stock=m?.stock ?? master.stock ?? '未確認';
+    const onOrder=Number(m?.onOrder ?? (data.pendingOrders || []).filter(x=>SatoOxOrderForm.code(x.code)===row.code)
+      .reduce((s,x)=>s+(Number(x.qty) || 0),0)) || 0;
+    const enough=m && Number(m.stock)+onOrder>=Number(m.recommended);
+    data.proposals.push({
+      code:master.code,name:master.name,supplierCode,supplierName:sato.supplierName || '',pattern:'提案外',
+      stock,onOrder,recommended:m?.recommended ?? null,reorderPoint:m?.reorderPoint ?? null,
+      recentDemandMonthly:m?.recentDemandMonthly ?? 0,unitCost:Number(master.purchasePrice) || 0,
+      proposedQty:0,amount:0,lot:SatoOxOrderForm.LOT,groupId:'',refOnly:true,satoOxExtra:true,
+      note:(enough?'在庫と未入荷で足りているため、今回の提案には入っていません。':'今回の提案には入っていません。')+
+        '注文するときは発注数を12本単位で入れて、チェックを付けてください'
+    });
+    propUncheckedItems.add(supplierCode+'|'+master.code);
+  }
+  data.satoOxFilled=true;
+  reRenderProposalsKeepScroll();
+}
+function satoOxProposalControls(supplierCode,renderItem) {
   if (SatoOxOrderForm.supplier(supplierCode)!==SatoOxOrderForm.SUPPLIER) return '';
+  const rows=satoOxRows(supplierCode);
+  const notes=SatoOxOrderForm.ROWS.filter(r=>!rows.some(p=>SatoOxOrderForm.code(p.code)===r.code)).map(r=>
+    `<div style="font-size:12px;margin-top:8px;color:var(--text-light)">${r.label}：${escHtml(satoOxHiddenReason(r) ||
+      (proposalsData.satoOxFilled?'商品マスターを確認できません。設定で商品マスターを再取得し、「更新」を押してください':'読み込み中です'))}</div>`);
   return `<div style="margin-top:12px;padding:12px;border:1px solid var(--border);border-radius:8px">
     <strong>ティアーズオキシ6%・3% 専用注文</strong>
     <div style="font-size:12px;margin-top:4px">他のサトー商品と分けて発注します。各12本単位。選択した数量で専用発注書を作成します。</div>
-    ${(items || []).filter(SatoOxOrderForm.target).map(p=>renderItem(p,supplierCode)).join('')}
+    ${rows.map(p=>renderItem(p,supplierCode)).join('')}${notes.join('')}
     <button class="btn btn-secondary" style="margin-top:8px" ${orderAction('startSatoOxFromProposals',supplierCode)}>ティアーズオキシだけで発注画面へ</button>
     </div>`;
 }
 function startSatoOxFromProposals(supplierCode) {
   const group=document.getElementById('prop-group-'+supplierCode);
   if (!group) return;
+  const checked=[...group.querySelectorAll('.prop-item')].filter(el=>SatoOxOrderForm.target({code:el.dataset.code}) && el.querySelector('.prop-check').checked);
+  if (!checked.length) {showToast('ティアーズオキシ6%・3%にチェックを入れてください','error');return;}
+  // 数量0のまま外れて、片方だけの注文になるのを防ぐ。
+  if (checked.some(el=>!(Number(el.querySelector('.prop-qty').value)>=1))) {
+    showToast('チェックしたティアーズオキシの発注数を12本単位で入力してください','error');return;
+  }
   const picked=collectPickedFrom(group,supplierCode).filter(x=>SatoOxOrderForm.target(x.p));
-  if (!picked.length) {showToast('ティアーズオキシ6%・3%にチェックを入れてください','error');return;}
   startOrderWithPicked(supplierCode,picked,'ティアーズオキシ専用注文');
+}
+// 今のカートと追加分が、専用注文と通常のサトー商品にまたがるか。
+function satoOxMixed(cart,picked) {
+  const all=[...cart,...picked.map(x=>x.p)];
+  return SatoOxOrderForm.contains(all) && !all.every(SatoOxOrderForm.target);
 }
 function satoOxValidateCart(show=true) {
   try { satoOxGuardCart(); return true; }
