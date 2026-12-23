@@ -17,6 +17,8 @@
  *   commits シート            … 確定した版の STATE の写し（確定台帳）。復旧の根拠にだけ使う
  *   delay_YYYYMMDD_HHmmss シート … 回収遅延一覧表1回分（1基準日）。取り込みのたびに新しく作り、書き換えない。
  *                                状態 JSON の delays から参照する。自動でも手でも消さない（v1.2 R4）
+ *   schedule シート          … 集金予定表CSVの1回分（1日1回）を1行で持つ。追記だけ。
+ *                                上の記録（history・STATE）とは独立で、回収率・回収遅延には影響しない
  *
  * スクリプトプロパティ（コードに直書きしない）:
  *   AUTH_SHEET_ID   … beaufield-auth スプレッドシートのID
@@ -26,7 +28,7 @@
  *   STATE           … 確定ポインタ（このコードだけが書く）
  */
 
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 const APP_NAME = 'collection-rate';
 const CACHE_TTL_SESSION = 60;           // 権限変更・ログアウトを最大1分で反映
 const CACHE_TTL_DATA = 300;             // 集計結果。キーに版と確定日時を入れるので古い値は出ない
@@ -45,6 +47,9 @@ const DELAY_NAME_RE = /^delay_[0-9]{8}_[0-9]{6}(_[0-9]+)?$/;
 const DELAY_START = '2026-11-07';          // 回収遅延の取り込み開始日（仕様書 v1.2 D4）
 const DELAY_METHODS = ['現', '振', '引'];
 const DELAY_CLOSES = ['15', '末'];
+const SCHED_CHUNK = 40000;                 // 1セル5万文字の上限より小さく分ける
+const SCHED_MAX_CHUNKS = 6;
+const SCHED_METHODS = ['現', '振', '引'];
 const CTRL_RE = /[\u0000-\u001f\u007f]/;
 const NUM_COLS = ['prev', 'paid', 'adj', 'carry'];
 const DELAY_TEXT_COLS = ['asOf', 'rep', 'code', 'name', 'tel', 'method', 'close', 'due'];
@@ -54,7 +59,8 @@ const SHEETS = {
   rows:    ['month', 'close', 'closeDate', 'repCode', 'rep', 'code', 'name', 'prev', 'paid', 'adj', 'carry'],
   history: ['seq', 'parent', 'at', 'by', 'action', 'target', 'before', 'after', 'note', 'rows', 'state'],
   commits: ['seq', 'row', 'rows', 'at', 'recordedAt'],
-  delay:   ['asOf', 'rep', 'code', 'name', 'tel', 'method', 'close', 'due', 'm3', 'm2', 'm1', 'm0', 'total', 'pay1', 'pay2', 'bal']
+  delay:   ['asOf', 'rep', 'code', 'name', 'tel', 'method', 'close', 'due', 'm3', 'm2', 'm1', 'm0', 'total', 'pay1', 'pay2', 'bal'],
+  schedule: ['asOf', 'month', 'rows', 'full', 'receivedAt', 'chunks', 'd1', 'd2', 'd3', 'd4', 'd5', 'd6']
 };
 
 // 系列をたどった回数（試験で無限ループにならないことを確かめるため）
@@ -183,6 +189,11 @@ function doPost(e) {
         if (!auth.valid) return sessionInvalid_();
         return jsonResponse_(getDelay_({ asOf: p.asOf, nocache: auth.role === 'admin' && p.nocache === true }));
       }
+      case 'schedule': {
+        const auth = validateSession_(p.session_token);
+        if (!auth.valid) return sessionInvalid_();
+        return jsonResponse_(getSchedule_());
+      }
       case 'setExcluded': {
         const auth = validateSession_(p.session_token);
         if (!auth.valid) return sessionInvalid_();
@@ -204,6 +215,9 @@ function doPost(e) {
       case 'delayImport':
         if (!importKeyOk_(p.key)) return jsonResponse_({ success: false, error: 'BAD_KEY' });
         return jsonResponse_(importDelay_(p));
+      case 'scheduleImport':
+        if (!importKeyOk_(p.key)) return jsonResponse_({ success: false, error: 'BAD_KEY' });
+        return jsonResponse_(importSchedule_(p));
       case 'importStatus':
         if (!importKeyOk_(p.key)) return jsonResponse_({ success: false, error: 'BAD_KEY' });
         return jsonResponse_(importStatus_(p));
@@ -968,6 +982,121 @@ function importDelay_(p) {
     const after = rows.length + '件/' + full.slice(0, 8);
     return commit_(ss, cur, 'delay_import', 'delay×' + asOf, before, after, source, 'import', next, w.at, null);
   });
+}
+
+// ============================================================
+// 集金予定（毎日のCSV。tools/snapshot_schedule.py が送る）
+// 1回分を schedule シートの1行に持つ。本文 data は送られた JSON 文字列のまま保存し、指紋で照合する
+// 1件 = [集金担当コード, 集金担当, 得意先コード, 得意先名, 集金方法, 締日, 集金日の日（99＝随時）,
+//         延滞額, 当月売上額, 当月消費税（空欄は null）, 当月税込額, 合計額, 翌月以降の税込額]
+// ============================================================
+function schedAsOfOk_(s) {
+  return typeof s === 'string' && /^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$/.test(s) && dateReal_(s.slice(0, 10));
+}
+
+function sha256_(s) {
+  return hex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, s, Utilities.Charset.UTF_8));
+}
+
+// 本文を確かめて行の配列を返す。外れたら例外
+function parseSchedule_(data) {
+  let rows;
+  try { rows = JSON.parse(data); } catch (e) { throw fail_('BAD_DATA', '本文が JSON ではない'); }
+  if (!Array.isArray(rows) || !rows.length) throw fail_('NO_ROWS');
+  const seen = {};
+  rows.forEach(function (r, i) {
+    const at = '行' + (i + 1);
+    if (!Array.isArray(r) || r.length !== 13) throw fail_('BAD_DATA', at + ' の列数');
+    [0, 2].forEach(function (c) { if (typeof r[c] !== 'string' || !/^[0-9]+$/.test(r[c])) throw fail_('BAD_TEXT', at + ' のコード'); });
+    [1, 3].forEach(function (c) { if (typeof r[c] !== 'string' || CTRL_RE.test(r[c])) throw fail_('BAD_TEXT', at + ' の名前'); });
+    if (SCHED_METHODS.indexOf(r[4]) < 0 || DELAY_CLOSES.indexOf(r[5]) < 0) throw fail_('BAD_TEXT', at + ' の集金方法か締日');
+    if (!(Number.isInteger(r[6]) && ((r[6] >= 1 && r[6] <= 31) || r[6] === 99))) throw fail_('BAD_NUMBER', at + ' の集金日');
+    [7, 8, 10, 11, 12].forEach(function (c) { if (!Number.isSafeInteger(r[c])) throw fail_('BAD_NUMBER', at + ' の金額'); });
+    if (r[9] !== null && !Number.isSafeInteger(r[9])) throw fail_('BAD_NUMBER', at + ' の消費税');
+    if (r[7] + r[10] !== r[11]) throw fail_('TOTAL_MISMATCH', at + ' の延滞額＋税込額が合計額と違う');
+    if (seen[r[2]]) throw fail_('DUP_CODE', at);
+    seen[r[2]] = true;
+  });
+  return rows;
+}
+
+// schedule シートの1行を本文に戻して照合する。読めなければ例外 SCHEDULE_UNREADABLE
+function readScheduleRow_(sh, row) {
+  const v = sh.getRange(row, 1, 1, SHEETS.schedule.length).getValues()[0].map(function (c) { return String(c); });
+  const n = Number(v[5]);
+  if (!schedAsOfOk_(v[0]) || !(Number.isInteger(n) && n >= 1 && n <= SCHED_MAX_CHUNKS)) throw fail_('SCHEDULE_UNREADABLE', '行' + row + ' の見出しの列');
+  let data = '';
+  for (let i = 0; i < n; i++) {
+    if (v[6 + i].charAt(0) !== '#') throw fail_('SCHEDULE_UNREADABLE', '行' + row + ' の本文' + (i + 1));
+    data += v[6 + i].slice(1);
+  }
+  if (sha256_(data) !== v[3]) throw fail_('SCHEDULE_UNREADABLE', '行' + row + ' の指紋が違う');
+  return { asOf: v[0], month: Number(v[1]), count: Number(v[2]), full: v[3], receivedAt: v[4], data: data };
+}
+
+// 出力時刻 → 行番号の一覧（追記順）
+function scheduleIndex_(sh) {
+  const last = sh ? sh.getLastRow() : 0;
+  if (last < 2) return [];
+  return sh.getRange(2, 1, last - 1, 4).getValues().map(function (v, i) { return { asOf: String(v[0]), full: String(v[3]), row: i + 2 }; })
+    .filter(function (x) { return schedAsOfOk_(x.asOf); });
+}
+
+function importSchedule_(p) {
+  if (!schedAsOfOk_(p.asOf)) throw fail_('BAD_ASOF', '集金予定の出力時刻');
+  if (!(Number.isInteger(p.month) && p.month >= 1 && p.month <= 12)) throw fail_('BAD_MONTH');
+  if (typeof p.data !== 'string' || p.data.length > SCHED_CHUNK * SCHED_MAX_CHUNKS) throw fail_('BAD_DATA', '本文の型か大きさ');
+  const rows = parseSchedule_(p.data);
+  const full = sha256_(p.data);
+  if (p.full !== full) throw fail_('FULL_MISMATCH', '送信元と GAS の指紋が違う');
+  return withLock_(function () {
+    const sh = sheetFor_(db_(), 'schedule');
+    const same = scheduleIndex_(sh).filter(function (x) { return x.asOf === p.asOf; });
+    for (let i = 0; i < same.length; i++) {
+      let ok = true;
+      try { readScheduleRow_(sh, same[i].row); } catch (e) { ok = false; } // 書き損じの行は無いものとして扱う
+      if (!ok) continue;
+      if (same[i].full !== full) throw fail_('ASOF_CONFLICT', '同じ出力時刻で中身の違う記録がある');
+      return { success: true, changed: false, asOf: p.asOf, rows: rows.length, full: full };
+    }
+    const parts = [];
+    for (let i = 0; i < p.data.length; i += SCHED_CHUNK) parts.push('#' + p.data.slice(i, i + SCHED_CHUNK));
+    const vals = [p.asOf, String(p.month), String(rows.length), full, new Date().toISOString(), String(parts.length)].concat(parts);
+    while (vals.length < SHEETS.schedule.length) vals.push('');
+    const row = sh.getLastRow() + 1;
+    ensureRows_(sh, row);
+    const rng = sh.getRange(row, 1, 1, vals.length);
+    rng.setNumberFormat('@');
+    rng.setValues([vals]);
+    SpreadsheetApp.flush();
+    let back;
+    try { back = readScheduleRow_(sh, row); } catch (e) { throw fail_('VERIFY_FAILED', '集金予定の読み戻しができない'); }
+    if (back.data !== p.data || back.asOf !== p.asOf) throw fail_('VERIFY_FAILED', '集金予定の読み戻しが違う');
+    return { success: true, changed: true, asOf: p.asOf, rows: rows.length, full: full };
+  });
+}
+
+// 閲覧: 読める記録のうち出力時刻が最も新しい1回分。除外先は回収率と同じ今の設定
+function getSchedule_() {
+  const t0 = Date.now();
+  const ss = db_();
+  const excluded = Object.keys(readState_(ss).state.excluded).sort();
+  const out = { success: true, version: VERSION, asOf: null, month: null, receivedAt: null, rows: [], excluded: excluded };
+  const sh = ss.getSheetByName('schedule');
+  const list = scheduleIndex_(sh).sort(function (a, b) { return a.asOf < b.asOf ? 1 : (a.asOf > b.asOf ? -1 : b.row - a.row); });
+  let bad = null;
+  for (let i = 0; i < list.length && i < 5; i++) {
+    let rec;
+    try { rec = readScheduleRow_(sh, list[i].row); } catch (e) { bad = e; continue; }
+    out.asOf = rec.asOf;
+    out.month = rec.month;
+    out.receivedAt = rec.receivedAt;
+    out.rows = parseSchedule_(rec.data);
+    break;
+  }
+  if (!out.asOf && bad) throw fail_('SCHEDULE_UNREADABLE');
+  out.timing = { ms: Date.now() - t0 };
+  return out;
 }
 
 // ============================================================

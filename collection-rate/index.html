@@ -119,6 +119,30 @@ footer { text-align: center; color: var(--muted); font-size: 12px; }
 tr.sec td { background: var(--surface-2); text-align: left; font-size: 13px; white-space: normal; }
 td.wrapc .badge:first-child { margin-left: 0; }
 #dPrintArea { display: none; }
+/* 集金進捗 */
+#cList th, #cList td { vertical-align: top; }
+#cList td.name { min-width: 180px; }
+#cList .line2 { display: none; font-size: 12px; color: var(--muted); }
+#cList .bad { font-weight: 700; color: var(--danger); }
+#cRepTable th:first-child, #cRepTable td:first-child { position: sticky; left: 0; z-index: 1; background: var(--surface); box-shadow: 1px 0 0 var(--border); }
+#cRepTable th:first-child { background: var(--surface-2); }
+#cRepTable tr.sel td:first-child, #cRepTable tr.click:hover td:first-child { background: var(--accent-soft); }
+.filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.filters input { flex: 1 1 180px; }
+#cChips { display: contents; }
+#cChips button { border-radius: 999px; padding: 6px 13px; font-size: 13px; background: transparent; color: var(--accent); }
+#cChips button[aria-pressed="true"] { background: var(--accent); color: var(--surface); font-weight: 700; }
+#cChips button:active, #cList button:active { background: var(--accent-soft); }
+@media (max-width: 600px) {
+  #cRepSel { width: 100%; font-size: 16px; padding: 10px; }
+  #cChips button { padding: 9px 13px; }
+  .filters input { font-size: 16px; flex-basis: 100%; }
+  #cList .pc { display: none; }
+  #cList .line2 { display: block; }
+  #cList th, #cList td { padding: 9px 4px; }
+  #cList td.name { min-width: 0; }
+  #cList .nm { font-weight: 600; }
+}
 /* 印刷: 「印刷」ボタンのときは得意先明細だけを白黒で出す（表の見出しはページごとに繰り返す） */
 @media print {
   :root {
@@ -174,11 +198,14 @@ td.wrapc .badge:first-child { margin-left: 0; }
     <div class="meta" id="meta">読み込み中…</div>
     <div class="controls pagebar" id="pageSegWrap">
       <div class="seg" id="pageSeg" role="group" aria-label="表示する画面">
-        <button type="button" data-p="rate" aria-pressed="true">回収率</button><button type="button" data-p="delay" aria-pressed="false">回収遅延</button>
+        <button type="button" data-p="rate" aria-pressed="true">回収率</button><button type="button" data-p="delay" aria-pressed="false">回収遅延</button><button type="button" data-p="collect" aria-pressed="false">集金進捗</button>
       </div>
     </div>
     <div class="controls hidden" id="delayControls">
       <select id="dateSel" aria-label="基準日"></select>
+    </div>
+    <div class="controls hidden" id="collectControls">
+      <select id="cRepSel" aria-label="集金担当"></select>
     </div>
     <div class="controls" id="controls">
       <div class="seg" id="seg" role="group" aria-label="表示する締め">
@@ -286,6 +313,40 @@ td.wrapc .badge:first-child { margin-left: 0; }
     <div id="dPrintArea"></div>
   </div>
 
+  <div id="collectMain" class="hidden" style="display:flex;flex-direction:column;gap:24px">
+    <div class="tiles">
+      <div class="card tile">
+        <div class="label"><span class="lfull">まだ集金していない額</span><span class="lshort">未集金</span></div>
+        <div class="value" id="cAll">—</div>
+        <div class="sub" id="cAllSub"></div>
+        <div class="mini" id="cAllMini"></div>
+      </div>
+      <div class="card tile">
+        <div class="label"><span class="lfull">うち延滞額（前月までの分）</span><span class="lshort">うち延滞</span></div>
+        <div class="value bad" id="cLate">—</div>
+        <div class="sub" id="cLateSub"></div>
+        <div class="mini" id="cLateMini"></div>
+      </div>
+      <div class="card tile">
+        <div class="label"><span class="lfull">うち今月分の期日を過ぎた額</span><span class="lshort">期日過ぎ</span></div>
+        <div class="value" id="cPast">—</div>
+        <div class="sub" id="cPastSub"></div>
+        <div class="mini" id="cPastMini"></div>
+      </div>
+    </div>
+    <div class="card" id="cListCard">
+      <h2 id="cListTitle">未集金リスト</h2>
+      <div class="filters"><span id="cChips"></span><input id="cSearch" type="search" placeholder="得意先名・コードで探す" aria-label="得意先名・コードで探す"></div>
+      <div class="tablewrap"><table id="cList"></table></div>
+    </div>
+    <div class="card" id="cRepCard">
+      <h2>担当者別</h2>
+      <div class="tablewrap"><table id="cRepTable"></table></div>
+      <div class="note">金額は万円。引落・振込の先と回収率の除外先は「別枠」に分け、ほかの列には入れていません。行を押すと、その担当の未集金リストになります。</div>
+    </div>
+    <div class="card notes" id="cNotes" style="order:3"></div>
+  </div>
+
   <div class="card hidden" id="adminCard">
     <h2>管理（管理者のみ）</h2>
     <div class="small" style="margin:-6px 0 12px">目標値・除外先・取り込み履歴・変更履歴。右上の「回収率へ」で一覧に戻ります。</div>
@@ -341,7 +402,7 @@ td.wrapc .badge:first-child { margin-left: 0; }
 // GAS_URL は公開しても、ポータルのセッションが無ければ SESSION_INVALID しか返らない
 const GAS_URL     = 'https://script.google.com/macros/s/AKfycbzMlPPjN1klOBlqbFhKTzDbFtHd2WP1DSXpNzgvG3eJ9WQN2LwmsfsjJ9jWvaprtJ14/exec';
 const PORTAL_URL  = 'https://beaufield.github.io/beaufield-dev/';
-const APP_VERSION = '1.4.3';
+const APP_VERSION = '1.5.0';
 const ALL_REP = '__ALL__';   // 担当者別の「全社」行を選んだとき（全担当の得意先明細を出す）
 // ローカル確認用: localhost で ?mock=1 のときだけ data/mock.json（variant=xxx なら data/mock_xxx.json）を読む
 const IS_LOCAL = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
@@ -428,6 +489,13 @@ function mockDelay(asOf) {
 function gas(body, retry) {
   if (USE_MOCK) {
     if (body.action === 'delay') return mockDelay(body.asOf);
+    if (body.action === 'schedule') {          // ?cvariant=empty／error
+      const cv = QS.get('cvariant') || '';
+      if (cv === 'error') return Promise.resolve({ success: false, error: 'SCHEDULE_UNREADABLE' });
+      return fetch('data/mock_schedule.json', { cache: 'no-store' }).then(function (r) { return r.json(); })
+        .then(function (d) { return cv === 'empty' ? Object.assign(d, { asOf: null, month: null, rows: [] }) : d; })
+        .catch(function () { return { success: false, error: 'NETWORK' }; });
+    }
     if (body.action !== 'data') return Promise.resolve({ success: false, error: 'MOCK_READONLY' });
     return fetch('data/mock' + (MOCK_VARIANT ? '_' + MOCK_VARIANT : '') + '.json', { cache: 'no-store' })
       .then(function (r) { return r.json(); })
@@ -459,6 +527,7 @@ function errText(code) {
     DATA_UNAVAILABLE: 'データの更新中で読めませんでした。少し待ってから再読み込みしてください。',
     STATE_BROKEN: 'データの記録に問題があります。管理者に連絡してください。',
     HISTORY_BROKEN: '変更記録のつながりに問題があるため、設定の変更は止まっています（管理者が確認します）。',
+    SCHEDULE_UNREADABLE: '集金予定のデータが読めませんでした。管理者に連絡してください。',
     BAD_ASOF: '基準日が正しくありません。もう一度「更新」を押してください。'
   })[code] || ('エラー（' + code + '）');
 }
@@ -493,6 +562,8 @@ function load(extra) {
       DELAY = null;
       clearDelayView();
       $('delayControls').classList.add('hidden');
+      SCHED = null;
+      hideCollect();
       $('pageSegWrap').classList.add('hidden');
       $('adminCard').classList.add('hidden');
       $('adminBtn').classList.add('hidden');
@@ -525,6 +596,14 @@ function route() {
   $('adminBtn').textContent = '管理';
   $('pageSegWrap').classList.remove('hidden');
   renderPageSeg();
+  if (isCollectPage()) {                     // 集金進捗（#collect）
+    delayReq++;
+    delayLoading = false;
+    ['main', 'controls', 'delayMain', 'delayControls'].forEach(function (id) { $(id).classList.add('hidden'); });
+    showCollectPage();
+    return;
+  }
+  hideCollect();
   if (isDelayPage()) {                       // 回収遅延（#delay）。回収率の画面は隠す
     $('main').classList.add('hidden');
     $('controls').classList.add('hidden');
@@ -556,6 +635,7 @@ function renderAdminPage() {
   $('main').classList.add('hidden');
   $('delayMain').classList.add('hidden');
   $('delayControls').classList.add('hidden');
+  hideCollect();
   $('pageSegWrap').classList.add('hidden');
   $('controls').classList.add('hidden');
   hideMsg();
@@ -879,11 +959,12 @@ const strip = function (s) { return String(s).replace(/\s+/g, ''); };
 const z = function (v) { return v ? yen(v) : ''; };       // 0 は空欄で出す
 
 function isDelayPage() { return location.hash === '#delay'; }
+function isCollectPage() { return location.hash === '#collect'; }
 
 function renderPageSeg() {
-  const delay = isDelayPage();
+  const page = isDelayPage() ? 'delay' : (isCollectPage() ? 'collect' : 'rate');
   Array.prototype.forEach.call(document.querySelectorAll('#pageSeg button'), function (b) {
-    b.setAttribute('aria-pressed', (b.getAttribute('data-p') === 'delay') === delay ? 'true' : 'false');
+    b.setAttribute('aria-pressed', b.getAttribute('data-p') === page ? 'true' : 'false');
   });
 }
 
@@ -1149,6 +1230,194 @@ function preparePrintDelay() {
 }
 
 // 注記（全員に表示）: 締め月基準の説明と、除外先の遡及
+// ============================================================
+// 集金進捗（#collect）。毎日の集金予定表CSV（GAS の schedule）の最新1回分を出す
+// ============================================================
+/* collect:start */
+// GAS の1件（配列）を名前つきにして、区分を付ける
+function collectRows(d) {
+  const ex = {};
+  (d.excluded || []).forEach(function (c) { ex[c] = true; });
+  const asOfMonth = Number(d.asOf.slice(5, 7)), asOfDay = Number(d.asOf.slice(8, 10));
+  // 集金月が出力した月より前なら全部期日過ぎ、後なら全部これから（年またぎも含む）
+  const ahead = ((asOfMonth - d.month + 18) % 12) - 6;
+  return d.rows.map(function (r) {
+    const o = { repCode: r[0], rep: r[1], code: r[2], name: r[3], how: r[4], due: r[6], late: r[7], cur: r[10], total: r[11],
+                part: r[10] > 0 && r[9] === null };
+    o.duePast = o.due !== 99 && (ahead > 0 || (ahead === 0 && o.due < asOfDay));
+    o.kind = ex[o.code] === true ? 'ex' : (o.how !== '現' ? 'bank' : (o.total === 0 ? 'none' : (o.late > 0 ? 'late' : (o.duePast ? 'past' : 'soon'))));
+    return o;
+  });
+}
+function collectSum(rows) {
+  const s = {};
+  ['late', 'past', 'soon', 'bank', 'ex', 'none'].forEach(function (k) { s[k] = { n: 0, total: 0, late: 0 }; });
+  rows.forEach(function (r) { const x = s[r.kind]; x.n++; x.total += r.total; x.late += r.late; });
+  s.open = { n: s.late.n + s.past.n + s.soon.n, total: s.late.total + s.past.total + s.soon.total };
+  s.side = { n: s.bank.n + s.ex.n, total: s.bank.total + s.ex.total };
+  return s;
+}
+/* collect:end */
+
+const CSEC = [
+  ['late', '延滞あり', '前月までの分が残っている先'],
+  ['past', '今月分の期日を過ぎた', '前月までの残りはなし'],
+  ['soon', '期日はこれから', '期日が決まっていない「随時」も含む'],
+  ['bank', '別枠：引落・振込の延滞', '延滞のない引落・振込の先は、元のデータに載りません'],
+  ['ex', '別枠：回収率の除外先', '']];
+let SCHED = null, schedReq = 0, schedLoading = false, cFilter = 'all', cRep = '', cOpen = { bank: false, ex: false };
+try { cRep = localStorage.getItem('cr_collect_rep') || ''; } catch (e) {}
+const cNorm = function (s) { return String(s).normalize('NFKC').toLowerCase().replace(/\s/g, ''); };
+const cDue = function (r) { return r.due === 99 ? '随時' : SCHED.month + '/' + r.due; };
+
+// 別の画面へ移ったとき。まだ届いていない応答も捨てる
+function hideCollect() {
+  schedReq++;
+  schedLoading = false;
+  $('collectMain').classList.add('hidden');
+  $('collectControls').classList.add('hidden');
+}
+
+function showCollectPage() {
+  $('title').textContent = '集金進捗';
+  hideMsg();
+  if (SCHED) { renderCollect(); return; }
+  if (!schedLoading) loadCollect();
+}
+
+function loadCollect() {
+  const my = ++schedReq;
+  schedLoading = true;
+  $('collectMain').classList.add('hidden');
+  $('collectControls').classList.add('hidden');
+  $('meta').textContent = '読み込み中…';
+  gas({ action: 'schedule' }, true).then(function (d) {
+    if (my !== schedReq) return;
+    schedLoading = false;
+    if (!d || !d.success) {
+      if (d && d.error === 'SESSION_INVALID') {
+        invalidStreak++;
+        if (invalidStreak >= 2) { location.href = PORTAL_URL; return; }
+        return loadCollect();
+      }
+      $('meta').textContent = '';
+      showMsg(errText(d && d.error || 'UNKNOWN'), 'error');
+      return;
+    }
+    invalidStreak = 0;
+    if (d.asOf) {
+      d.items = collectRows(d);
+      d.items.forEach(function (r) { r.key = cNorm(r.name + ' ' + r.code); });
+    }
+    SCHED = d;
+    if (isCollectPage()) renderCollect();
+  });
+}
+
+function setCollectRep(rep) {
+  cRep = rep;
+  try { localStorage.setItem('cr_collect_rep', rep); } catch (e) {}   // 次に開いたときも同じ担当から
+  renderCollect();
+}
+
+function renderCollect() {
+  const D = SCHED;
+  if (!D.asOf) {
+    $('meta').textContent = '';
+    showMsg('集金予定のデータはまだ届いていません。', 'info');
+    return;
+  }
+  // 担当の並び: 担当コード順。店売り・その他は後ろ
+  const codes = {};
+  D.items.forEach(function (r) { codes[r.rep] = Number(r.repCode); });
+  const tail = function (n) { return n === '店売り' || n === 'その他' ? 1 : 0; };
+  const reps = Object.keys(codes).sort(function (a, b) { return tail(a) - tail(b) || codes[a] - codes[b]; });
+  const rep = reps.indexOf(cRep) >= 0 ? cRep : '';
+  const mine = D.items.filter(function (r) { return !rep || r.rep === rep; });
+  const S = collectSum(mine);
+
+  const at = new Date(D.asOf);
+  $('meta').textContent = D.month + '月の集金 ／ ' + fmtDT(D.asOf) + ' 時点（毎日18時ごろのデータ）';
+  const today = new Date();
+  const old = Math.round((new Date(today.getFullYear(), today.getMonth(), today.getDate()) - new Date(at.getFullYear(), at.getMonth(), at.getDate())) / 86400000);
+  if (old > 3) showMsg(old + '日前のデータです。その後の集金は反映されていません。', 'info'); else hideMsg();
+  $('collectMain').classList.remove('hidden');
+  $('collectControls').classList.remove('hidden');
+  $('cRepSel').innerHTML = [''].concat(reps).map(function (n) {
+    return '<option value="' + esc(n) + '"' + (n === rep ? ' selected' : '') + '>集金担当：' + (n ? esc(n) : '全員') + '</option>';
+  }).join('');
+
+  const card = function (id, amt, n) { $(id).textContent = man(amt) + '万'; $(id + 'Sub').textContent = $(id + 'Mini').textContent = n + '件'; };
+  card('cAll', S.open.total, S.open.n);
+  card('cLate', S.late.late, S.late.n);
+  card('cPast', S.past.total, S.past.n);
+
+  $('cListCard').style.order = rep ? 1 : 2;       // 担当を選んだら一覧を先、全員なら担当者別を先
+  $('cRepCard').style.order = rep ? 2 : 1;
+  $('cListTitle').textContent = '未集金リスト（' + (rep || '全員') + '）';
+  $('cChips').innerHTML = [['all', 'すべて', S.open.n], ['late', '延滞あり', S.late.n], ['past', '期日過ぎ', S.past.n], ['soon', 'これから', S.soon.n]].map(function (c) {
+    return '<button type="button" data-f="' + c[0] + '" aria-pressed="' + (cFilter === c[0]) + '">' + c[1] + ' ' + c[2] + '</button>';
+  }).join('');
+  Array.prototype.forEach.call(document.querySelectorAll('#cChips button'), function (b) {
+    b.addEventListener('click', function () { cFilter = b.getAttribute('data-f'); renderCollect(); });
+  });
+
+  const line = function (key, rows) {
+    const s = collectSum(rows);
+    const c = function (n, amt) { return n ? n + '件 ' + man(amt) : '—'; };
+    return '<tr class="click' + (rep === key ? ' sel' : '') + '" data-rep="' + esc(key) + '"><td>' + (key ? esc(key) : '<b>全員</b>') + '</td><td><b>' + c(s.open.n, s.open.total) + '</b></td><td>' +
+      c(s.late.n, s.late.late) + '</td><td>' + c(s.past.n, s.past.total) + '</td><td>' + c(s.soon.n, s.soon.total) + '</td><td class="sub">' + c(s.side.n, s.side.total) + '</td></tr>';
+  };
+  $('cRepTable').innerHTML = '<tr><th>集金担当</th><th>未集金</th><th>うち延滞額</th><th>期日過ぎ</th><th>これから</th><th class="sub">別枠</th></tr>' +
+    reps.map(function (n) { return line(n, D.items.filter(function (r) { return r.rep === n; })); }).join('') + line('', D.items);
+  Array.prototype.forEach.call(document.querySelectorAll('#cRepTable tr.click'), function (tr) {
+    tr.addEventListener('click', function () { setCollectRep(tr.getAttribute('data-rep')); $('cListCard').scrollIntoView(); });
+  });
+  $('cNotes').innerHTML = '<p>集金した分は、事務で入金を入力したあと、次の更新で一覧から消えます。</p>' +
+    '<p>返品や締日の変更でも、一覧から消えたり金額が減ったりします。</p>' +
+    '<p>「一部入金（推定）」は、元のデータで今月分の消費税の欄が空になっている先です。</p>' +
+    (S.none.n ? '<p>今月の集金がなく翌月以降の分だけの先（' + S.none.n + '件）は載せていません。</p>' : '') +
+    '<p>担当は集金担当です。回収率の営業担当とは違う先があります。</p>';
+  renderCollectList();
+}
+
+function renderCollectList() {
+  if (!SCHED || !SCHED.asOf) return;
+  const rep = $('cRepSel').value, q = cNorm($('cSearch').value);
+  const rows = SCHED.items.filter(function (r) { return (!rep || r.rep === rep) && (!q || r.key.indexOf(q) >= 0); });
+  const cols = rep ? 6 : 7;
+  let shown = 0;
+  let h = '<thead><tr><th class="l">得意先</th>' + (rep ? '' : '<th class="pc">担当</th>') + '<th class="pc">コード</th><th class="pc">期日</th><th class="pc">延滞額</th><th class="pc">今月分</th><th>残り</th></tr></thead><tbody>';
+  CSEC.forEach(function (sec) {
+    const k = sec[0], side = k === 'bank' || k === 'ex';
+    if (cFilter !== 'all' && cFilter !== k) return;
+    const xs = rows.filter(function (r) { return r.kind === k; }).sort(function (a, b) {
+      return (k === 'soon' ? a.due - b.due : 0) || b.total - a.total || Number(a.code) - Number(b.code);
+    });
+    if (!xs.length) return;
+    shown += xs.length;
+    const open = !side || cOpen[k] || !!q;       // 別枠はたたんでおく。検索で当たったときは開く
+    h += '<tr class="sec"><td colspan="' + cols + '"><b>' + sec[1] + '</b> ' + xs.length + '件 ／ ' + man(xs.reduce(function (s, r) { return s + r.total; }, 0)) + '万' +
+      (side && !q ? ' <button type="button" class="ghost" data-open="' + k + '" style="padding:2px 10px;font-size:12px">' + (open ? 'たたむ' : '開く') + '</button>' : '') +
+      (sec[2] ? '<div class="small">' + sec[2] + '</div>' : '') + '</td></tr>';
+    if (!open) return;
+    h += xs.map(function (r) {
+      const mark = (r.late > 0 && r.cur > 0 && r.duePast ? '<span class="badge bad">今月分も期日過ぎ</span>' : '') +
+        (r.how !== '現' ? '<span class="badge">' + (METHOD_JA[r.how] || esc(r.how)) + '</span>' : '') +
+        (r.part ? '<span class="badge">一部入金（推定）</span>' : '');
+      return '<tr><td class="name"><span class="nm">' + esc(r.name) + '</span>' + mark + '<div class="line2">期日 ' + cDue(r) + (rep ? '' : '・' + esc(r.rep)) + '</div></td>' +
+        (rep ? '' : '<td class="pc">' + esc(r.rep) + '</td>') + '<td class="pc">' + esc(r.code) + '</td><td class="pc">' + cDue(r) + '</td>' +
+        '<td class="pc' + (r.late ? ' bad' : '') + '">' + z(r.late) + '</td><td class="pc">' + z(r.cur) + '</td><td><b>' + yen(r.total) + '</b>' +
+        (r.late ? '<div class="line2 bad">' + (r.cur ? 'うち延滞 ' + yen(r.late) : '全額延滞') + '</div>' : '') + '</td></tr>';
+    }).join('');
+  });
+  if (!shown) h += '<tr><td colspan="' + cols + '">該当する得意先はありません。</td></tr>';
+  $('cList').innerHTML = h + '</tbody>';
+  Array.prototype.forEach.call(document.querySelectorAll('#cList [data-open]'), function (b) {
+    b.addEventListener('click', function () { const k = b.getAttribute('data-open'); cOpen[k] = !cOpen[k]; renderCollectList(); });
+  });
+}
+
 function renderNotes() {
   const m = selMonth;
   const y = Number(m.slice(0, 4)), mo = Number(m.slice(5));
@@ -1291,10 +1560,12 @@ Array.prototype.forEach.call(document.querySelectorAll('#seg button'), function 
   });
 });
 $('monthSel').addEventListener('change', function () { selMonth = this.value; render(); });
-$('reloadBtn').addEventListener('click', function () { if (isDelayPage()) DELAY = null; load(); });
+$('reloadBtn').addEventListener('click', function () { if (isDelayPage()) DELAY = null; if (isCollectPage()) SCHED = null; load(); });
 Array.prototype.forEach.call(document.querySelectorAll('#pageSeg button'), function (b) {
-  b.addEventListener('click', function () { location.hash = b.getAttribute('data-p') === 'delay' ? '#delay' : ''; });
+  b.addEventListener('click', function () { location.hash = { delay: '#delay', collect: '#collect' }[b.getAttribute('data-p')] || ''; });
 });
+$('cRepSel').addEventListener('change', function () { setCollectRep(this.value); });
+$('cSearch').addEventListener('input', renderCollectList);
 $('dateSel').addEventListener('change', function () { selDelayDate = this.value; loadDelay(selDelayDate); });
 $('dPrintBtn').addEventListener('click', printDelay);
 $('adminBtn').addEventListener('click', function () { location.hash = isAdminPage() ? '' : '#admin'; });
@@ -1318,7 +1589,7 @@ renderSeg();
 if (USE_MOCK && /^(delay|detail)$/.test(QS.get('printtest') || '')) {
   const t = setInterval(function () {
     if (QS.get('printtest') === 'delay' && DELAY && DELAY.asOf && isDelayPage() && !document.body.classList.contains('print-delay')) { clearInterval(t); if (QS.get('printrep')) { selDelayRep = QS.get('printrep'); renderDelay(); } preparePrintDelay(); }
-    if (QS.get('printtest') === 'detail' && DATA && !isDelayPage() && selMonth && !document.body.classList.contains('print-detail')) { clearInterval(t); preparePrintDetail(); }
+    if (QS.get('printtest') === 'detail' && DATA && !isDelayPage() && !isCollectPage() && selMonth && !document.body.classList.contains('print-detail')) { clearInterval(t); preparePrintDetail(); }
   }, 100);
 }
 if (loadSession()) load();
