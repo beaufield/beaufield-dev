@@ -8,7 +8,7 @@
 //   AUTH_GAS_URL        : portal GAS WebApp URL（セッション検証用）
 //   PRICE_AUDIT_FOLDER_ID : 特価もれ検出の集計CSV(price_audit_seed.csv/price_audit_activity.csv)保管Driveフォルダ ID
 
-const VERSION = 'v2.40.4';
+const VERSION = 'v2.41.0';
 
 // ===================== 設定 =====================
 const BCART_BASE_URL = 'https://api.bcart.jp/api/v1';
@@ -126,7 +126,7 @@ function doPost(e) {
       'getProductsForDescription', 'getSimilarProducts', 'getFeatureList',
       'previewSuffixName', 'previewHanbaiEnd', 'previewSetDescription',
       'previewProductFields', 'previewSetFields', 'previewProductSort',
-      'getDrafts', 'previewStockSync'
+      'getDrafts', 'previewStockSync', 'getGuide'
     ];
     let userName = '不明';
     if (claudeDraftActions.includes(action)) {
@@ -170,6 +170,8 @@ function doPost(e) {
 
     switch (action) {
       case 'getVersion':           return jsonResponse({ ok: true, version: VERSION });
+      // 特価管理ガイド。公開ページに置かず、ログイン確認後にだけ返す（Guide.html はGitHubへ入れない）。
+      case 'getGuide':             return jsonResponse({ ok: true, html: HtmlService.createHtmlOutputFromFile('Guide').getContent() });
       case 'loadData':             return jsonResponse(loadData());
       case 'updatePrice':          return jsonResponse(updatePrice(params));
       case 'updateJodai':          return jsonResponse(updateJodai(params));
@@ -5664,6 +5666,9 @@ function nightlyStockSync(dryRun) {
       if (!s || (s.stock_flag !== 0 && s.stock_flag !== '0')) return;
       const productNo = s.product_no;
       if (!productNo) return;
+      // V3予約セット2953は予約ポータルで管理し、通常同期では上書きしない。
+      // 在庫APIはセットIDではなく品番で更新するため、先頭ゼロの表記ゆれも除外する。
+      if (String(productNo).trim().replace(/^0+(?=\d)/, '') === '12671') return;
       // 在庫数の欠損や不正値を欠品の0へ変換しない。
       const rawStock = s.stock;
       if (typeof rawStock !== 'number' && (typeof rawStock !== 'string' || rawStock.trim() === '')) return;

@@ -309,7 +309,7 @@ body:has(#busyOverlay.open, #progressOverlay.open, #groupCopyModal.copy-saving) 
 .sp-maker-badge { display: inline-block; background: #f5f3ff; color: #6d28d9; border: 1px solid #ddd6fe; border-radius: 4px; padding: 1px 6px; font-size: 11px; font-weight: 600; }
 .sp-match-badge { display: inline-block; background: #f3f4f6; color: #6b7280; border-radius: 3px; padding: 0 5px; font-size: 10px; margin-right: 4px; }
 .sp-kakeritsu { display: inline-block; background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; border-radius: 3px; padding: 0 5px; font-size: 10px; font-weight: 700; margin-left: 6px; }
-.sp-help-link { margin-left: auto; padding: 7px 14px; border: 1px solid #bfdbfe; border-radius: 6px; background: #eff6ff; color: #1a56db; font-size: 13px; text-decoration: none; white-space: nowrap; }
+.sp-help-link { margin-left: auto; padding: 7px 14px; border: 1px solid #bfdbfe; border-radius: 6px; background: #eff6ff; color: #1a56db; font-size: 13px; text-decoration: none; white-space: nowrap; cursor: pointer; }
 .sp-help-link:hover { background: #dbeafe; }
 .sp-alert { background: #fef3c7; border: 1px solid #fcd34d; border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; font-size: 13px; color: #92400e; }
 .sp-table { width: 100%; border-collapse: collapse; font-size: 13px; background: #fff; border-radius: 8px; overflow: hidden; border: 1px solid #e5e7eb; }
@@ -578,7 +578,7 @@ body:has(#busyOverlay.open, #progressOverlay.open, #groupCopyModal.copy-saving) 
           <button class="sp-subnav-btn sp-check" id="sp-btn-audit" data-view="audit" onclick="switchSpSubview('audit',this)">🔍 マスター整合チェック</button>
           <button class="sp-subnav-btn sp-check" id="sp-btn-salesaudit" data-view="salesaudit" onclick="switchSpSubview('salesaudit',this)">🧾 特価もれ検出</button>
         </div>
-        <a class="sp-help-link" id="spHelpLink" href="guide.html#settings" target="_blank" rel="noopener">❓ この画面の使い方</a>
+        <button type="button" class="sp-help-link" id="spHelpLink" data-anchor="settings" onclick="openSpGuide(this)">❓ この画面の使い方</button>
       </div>
       <div id="sp-alert-area"></div>
       <div id="sp-content">
@@ -1439,7 +1439,7 @@ body:has(#busyOverlay.open, #progressOverlay.open, #groupCopyModal.copy-saving) 
 <script>
 // ===================== 設定 =====================
 const PORTAL_URL = 'https://beaufield.github.io/beaufield-dev/';
-const APP_VERSION = 'v2.25.3';
+const APP_VERSION = 'v2.26.0';
 // 画面で新しく選べる表示方法。保存済みの旧設定は勝手に変換しない。
 const JODAI_DISPLAY_TYPES = ['メーカー希望小売価格', '非表示', 'オープン'];
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbybKTVZGHChqJTUE11DS3WVzXtZcR0rusCfXIiLabtJ8HWwo1pmB18rTNbiE2w0cpRB/exec';
@@ -2651,7 +2651,7 @@ const RETRYABLE_READ_ACTIONS = new Set([
   'getCategories', 'getFeatures', 'getSpecialPriceData', 'getSpecialPriceScreen', 'getProductSetsForFeature',
   'searchProductSets', 'getSpecialPriceCurrent', 'getViewFilterCurrent', 'getMembers',
   'getGroupViewInfo', 'getGroupPricePreview', 'getCustomerGroupDuplicatePreview', 'auditSpecialPrices', 'getAuditExclusions', 'auditSalesVsBcart',
-  'getProductsForDescription', 'getSimilarProducts', 'getFeatureList', 'getDrafts'
+  'getProductsForDescription', 'getSimilarProducts', 'getFeatureList', 'getDrafts', 'getGuide'
 ]);
 const RESPONSE_ARRAY_KEYS = {
   loadData: 'diffs', getHistory: 'list', getCategories: 'categories',
@@ -3449,12 +3449,33 @@ function switchSpSubview(view, btn) {
   renderSpContent();
 }
 
-// ヘルプリンクを表示中サブビューに対応するguide.htmlの節へ向ける（案B）
+// 使い方ボタンを、表示中サブビューに対応するガイドの節へ向ける（案B）
 function updateSpHelpLink(view) {
   const link = document.getElementById('spHelpLink');
   if (!link) return;
   const anchors = { groups: 'groups', settings: 'settings', individual: 'individual', audit: 'audit', salesaudit: 'salesaudit' };
-  link.href = 'guide.html#' + (anchors[view] || 'why');
+  link.dataset.anchor = anchors[view] || 'why';
+}
+
+// ガイドは公開ページに置かず、ログインを確認したサーバーから受け取って別タブに表示する。
+let spGuideUrl = '';
+function openSpGuide(btn) {
+  const anchor = btn.dataset.anchor || 'why';
+  // 通信後に開くとブラウザに止められるため、押した時点で空のタブを開いておく。
+  const tab = window.open('', '_blank');
+  if (!tab) { showToast('別タブを開けませんでした。ポップアップを許可してください。', true); return; }
+  if (spGuideUrl) { tab.location.replace(spGuideUrl + '#' + anchor); return; }
+  tab.document.title = 'Bカート特価管理ガイド';
+  tab.document.body.textContent = '使い方を読み込んでいます…';
+  gasPost({ action: 'getGuide' }, function(res) {
+    if (tab.closed) return;
+    if (!res.ok || !res.html) {
+      tab.document.body.textContent = '使い方を読み込めませんでした。このタブを閉じて、もう一度お試しください。';
+      return;
+    }
+    spGuideUrl = URL.createObjectURL(new Blob([res.html], { type: 'text/html;charset=utf-8' }));
+    tab.location.replace(spGuideUrl + '#' + anchor);
+  });
 }
 
 // 結果行の「反映画面を開く」等からサブビューを切り替える

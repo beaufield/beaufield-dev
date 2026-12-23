@@ -198,6 +198,7 @@
   .help-top { flex: none; display: flex; align-items: center; justify-content: space-between; min-height: 52px; background: var(--header-bg); color: #fff;
     padding: env(safe-area-inset-top) 8px 0 14px; font-size: 17px; font-weight: 700; }
   .help-top button { min-height: 44px; padding: 8px 14px; background: none; border: 0; color: var(--primary); font-weight: 700; }
+  .help-note { margin: 0; padding: 24px 18px; font-size: 16px; }
   .help iframe { flex: 1; width: 100%; border: 0; }
   .help-link { display: block; margin: 0 auto 4px; min-height: 44px; padding: 8px 14px; background: none; border: 0; color: #5c4a22; font-size: 15px; text-decoration: underline; }
 
@@ -277,7 +278,7 @@
     <button type="button" id="scanSearch">商品検索</button>
   </div>
 </div>
-<div id="help" class="help hidden" role="dialog" aria-label="使い方の手順書"><div class="help-top"><span>使い方</span><button type="button" id="helpClose">閉じる</button></div><iframe id="helpFrame" title="棚卸しアプリの使い方"></iframe></div>
+<div id="help" class="help hidden" role="dialog" aria-label="使い方の手順書"><div class="help-top"><span>使い方</span><button type="button" id="helpClose">閉じる</button></div><p id="helpNote" class="help-note hidden" role="status"></p><iframe id="helpFrame" title="棚卸しアプリの使い方"></iframe></div>
 <div id="toast"></div>
 <div id="printArea"></div>
 
@@ -285,7 +286,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.15.0';
+const APP_VERSION = 'v0.16.0';
 const DISCONTINUE_REQUEST = '廃番変更依頼';
 const requestsDiscontinue = e => e.kind === 'item' && e.qty === 0 && (e.memo || '').split('\n').includes(DISCONTINUE_REQUEST);
 const C = window.StCore;
@@ -553,6 +554,33 @@ async function rpc(name, p, opt) {
     if (data && data.error === 'SESSION_INVALID' && attempt === 0) { clearToken(); tok = await getToken(); continue; }
     return data;
   }
+}
+// 使い方の手順書（画像入りの1ファイル）を非公開の置き場から取る。棚卸しの通行証が無いと受け取れない。
+const HELP_PATH = '/storage/v1/object/authenticated/app-guides/tanaoroshi-help.html';
+let helpUrl = '', helpLoading = null;
+async function fetchHelp() {
+  let tok = await getToken();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 30000);
+    try {
+      const res = await fetch(ST_CONFIG.dbUrl + HELP_PATH, { signal: ctrl.signal, cache: 'no-store',
+        headers: { apikey: ST_CONFIG.dbKey, Authorization: 'Bearer ' + tok.token } });
+      const body = await res.text();
+      if (res.ok) {
+        if (!body.includes('<main')) throw new NetError('HELP_BODY');
+        return body;
+      }
+      // Storage は認証エラーも HTTP 400 で返し、本当の番号を本文の statusCode に書く
+      let code = res.status;
+      if (code === 400) { try { code = Number(JSON.parse(body).statusCode) || code; } catch (e) {} }
+      if (code !== 401 && code !== 403) throw new NetError('HELP_' + code);
+    } catch (e) {
+      if (e instanceof NetError) throw e;
+      throw new NetError('TRANSPORT');
+    } finally { clearTimeout(tm); }
+    if (attempt === 0) { clearToken(); tok = await getToken(); }
+  }
+  throw new AuthError('SESSION_INVALID');
 }
 const ERR_TEXT = {
   CHECK_TEAM:'全員の送信状況を確認してください。', SYNC_PENDING:'送信状況が変わりました。最新の状態を確認してください。',
@@ -1782,16 +1810,23 @@ const ACT = {
   repTab: d => { const p = cur().params; p.tab = d.tab; render(); },
   repReload: () => { cur().params.loaded = false; render(); },
   // 手順書は重ねて表示し、入力中の棚と未送信の記録をそのまま残す。
-  openHelp: () => {
-    const frame = $('helpFrame');
-    let loaded = false;
-    try { loaded = !!frame.contentDocument?.querySelector('main'); } catch {}  // 通信失敗の画面なら読み直す
-    if (!loaded) {
-      if (navigator.onLine === false) return toast('手順書を初めて開くときは通信が必要です', 'error');
-      frame.src = 'help.html?v=' + APP_VERSION;
-    }
+  // 中身は公開せず、ログインを確認できた人にだけ非公開の置き場から渡す。
+  openHelp: async () => {
+    const frame = $('helpFrame'), note = $('helpNote');
     $('help').classList.remove('hidden');
     $('helpClose').focus();
+    if (helpUrl) return;  // 一度開いた手順書は、圏外でもそのまま読める
+    note.textContent = '読み込んでいます…'; note.classList.remove('hidden');
+    try {
+      if (!helpLoading) helpLoading = fetchHelp().finally(() => { helpLoading = null; });
+      const html = await helpLoading;
+      if (!helpUrl) { helpUrl = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' })); frame.src = helpUrl; }
+      note.classList.add('hidden');
+    } catch (e) {
+      note.textContent = e instanceof AuthError ? 'ログインの確認ができませんでした。ポータルからログインし直してください。'
+        : navigator.onLine === false ? '手順書を初めて開くときは通信が必要です。電波の届く場所で開き直してください。'
+        : '手順書を読み込めませんでした。閉じて、もう一度開いてください。';
+    }
   },
   repItem: d => { const it = S.index && S.index.byCode.get(d.code); if (it) openQty(it, it.shelf === '' ? (S.shelves.some(s => s.shelf === '' && s.inScope) ? '' : STOCK) : it.shelf, 'list'); },
   csvResult, csvOther,
