@@ -682,6 +682,27 @@
     .qty-btn-other.selected { background: var(--header-bg); border-color: var(--header-bg); color: #fff; }
     #manual-qty-wrap { display: none; margin-bottom: 8px; }
 
+    /* 数量モーダル（v1.118.0）: キャンセル・追加を常に画面の下に出し、単位と備考は1行にまとめる */
+    #modal-qty .modal { padding-bottom: 0; scroll-padding-bottom: 80px; }
+    @supports (height: 1dvh) { #modal-qty .modal { max-height: 93dvh; } }
+    #modal-qty .qty-footer {
+      position: sticky;
+      bottom: 0;
+      z-index: 2;
+      margin: 0 -14px;
+      padding: 8px 14px max(12px, env(safe-area-inset-bottom, 0px));
+      background: #fff;
+      border-top: 1px solid var(--border);
+    }
+    #modal-qty .qty-footer .btn { min-height: 48px; padding: 10px; }
+    .qty-minimum-row { display: flex; align-items: center; gap: 10px; margin: 8px 0; }
+    #qty-minimum { font-size: 16px; font-weight: 700; color: #654915; }
+    #qty-lot-edit { white-space: nowrap; }
+    #qty-lot-edit[hidden] { display: none; }
+    .qty-unit-memo { display: flex; gap: 8px; margin-bottom: 8px; }
+    .qty-unit-memo select.unit-select { flex: 0 0 84px; width: 84px; padding: 9px 8px; text-align: center; text-align-last: center; }
+    .qty-unit-memo input[type="text"] { flex: 1; min-width: 0; padding: 9px 12px; }
+
     /* 単位選択（モーダル内） */
     select.unit-select {
       padding: 9px 12px;
@@ -1459,7 +1480,10 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
     <div class="qty-last-order" id="qty-last-order"></div>
     <div class="qty-extra"><div id="qty-stock-check"></div><details id="qty-supply-detail" class="qty-supply-detail" hidden><summary>くわしい説明</summary><div id="qty-supply-note"></div></details></div>
     <button type="button" id="qty-supply-retry" class="btn btn-outline btn-sm" hidden onclick="refreshQtySupply(pendingProduct)">入荷・発注を再確認</button>
-    <div id="qty-minimum" role="status" style="font-size:16px;font-weight:700;margin:8px 0;color:#654915" hidden></div>
+    <div class="qty-minimum-row">
+      <div id="qty-minimum" role="status" hidden></div>
+      <button type="button" id="qty-lot-edit" class="btn btn-outline btn-sm" hidden onclick="openQtyLotModal()">✏️ 変更</button>
+    </div>
     <div class="qty-grid">
       <button class="qty-btn selected" onclick="selectQty(this,1)">1</button>
       <button class="qty-btn" onclick="selectQty(this,2)">2</button>
@@ -1489,17 +1513,12 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
         style="font-size:26px;text-align:center;font-weight:700" placeholder="0">
     </div>
 
-    <!-- 単位選択 -->
-    <div class="form-group">
-      <label>単位</label>
-      <select id="qty-unit" class="unit-select"></select>
+    <!-- 単位と備考（1行） -->
+    <div class="qty-unit-memo">
+      <select id="qty-unit" class="unit-select" aria-label="単位"></select>
+      <input type="text" id="qty-memo" aria-label="備考（任意）" placeholder="備考（任意）" list="memo-history">
     </div>
-
-    <div class="form-group">
-      <label>備考（任意）</label>
-      <input type="text" id="qty-memo" placeholder="備考" list="memo-history">
-    </div>
-    <div class="btn-row">
+    <div class="btn-row qty-footer">
       <button class="btn btn-secondary" onclick="closeModal('modal-qty');if(currentTab==='scan')setTimeout(focusScanInput,150);">キャンセル</button>
       <button class="btn btn-primary" id="qty-add-btn" onclick="confirmQty()">追加</button>
     </div>
@@ -1683,7 +1702,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.117.0-db';
+const APP_VERSION    = 'v1.118.0-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -10975,6 +10994,16 @@ function openLotModal(code, name) {
   setTimeout(() => document.getElementById('lot-modal-value').focus(), 150);
 }
 
+// 数量画面から最低発注数を変更する（v1.118.0-db）。提案一覧が未読込でも、数量画面が読んだ最新の設定を使う
+function openQtyLotModal() {
+  const p = pendingProduct, state = qtySupplyState;
+  if (!p || p.isHandwritten || state?.status !== 'ready' || lotCode(state.code) !== lotCode(p.code)) return;
+  const manual = lotFind(state.lotRows, p.code);
+  openLotModal(p.code, p.name);
+  document.getElementById('lot-modal-code').value = manual ? manual.code : p.code;   // 登録済みのコードを使い、重複登録を防ぐ
+  setLotModalValue(null, state.lot || '');
+}
+
 function setLotModalValue(btn, value) {
   document.getElementById('lot-modal-value').value = value;
   document.querySelectorAll('#lot-modal-chips .prop-qty-chip').forEach(c => {
@@ -10997,6 +11026,8 @@ async function saveLotModal() {
       closeModal('modal-lot');
       renderProposalList();
       showToast(`「${name}」の最低発注数を${lot}に設定しました`, 'success');
+      // 数量画面から変更したときは、選んだ数量・単位・備考を残したまま判定を読み直す
+      if (typeof qtyModalProduct === 'function' && qtyModalProduct(code)) refreshQtySupply(pendingProduct);
     } else {
       showToast('保存エラー: ' + (res.error || '不明'), 'error');
     }
@@ -12539,6 +12570,9 @@ function paintQtySupply(product) {
   const pick=view.qty>0&&typeof SatoOxOrderForm!=='undefined'&&SatoOxOrderForm.target(product)?Math.ceil(view.qty/12)*12:view.qty;
   apply.hidden=!(pick>0);apply.textContent=pick>0?`${f(pick)}${unit}を選ぶ`:'';
   el('qty-supply-detail').hidden=!el('qty-supply-note').textContent;
+  // 最低発注数の変更は、今の値を確認できた商品だけ。専用注文（12本単位で固定）では出さない（v1.118.0-db）
+  const lotEdit=el('qty-lot-edit');
+  if(lotEdit)lotEdit.hidden=state?.status!=='ready'||(typeof SatoOxOrderForm!=='undefined'&&!!SatoOxOrderForm.target(product));
   const num=v=>v===null||v===undefined||String(v).trim()===''||!Number.isFinite(Number(v))?null:Number(v);
   const stock=num(product.stock)??(product.stockManagement==='する'?0:null),pending=num(d?.modelPending),incoming=pending===null?null:pending+d.afterQty;
   const tile=(cls,label,v,u)=>`<div class="qty-tile ${cls}${v===0?' zero':v<0?' minus':''}"><span>${label}</span><b>${v===null?'—':f(v)}</b>${v===null?'':`<small>${escHtml(u)}</small>`}</div>`;
@@ -12578,7 +12612,7 @@ async function refreshQtySupply(product) {
     }
     const lot=ProposalSupply.minimumLot(product,data);
     if(typeof showQtyMinimum==='function')showQtyMinimum(product,lot);
-    qtySupplyState={code:ProposalSupply.code(product.code),status:'ready',decision,lot};setQtySupplyButton(false);
+    qtySupplyState={code:ProposalSupply.code(product.code),status:'ready',decision,lot,lotRows:data.lotOverrides||[]};setQtySupplyButton(false);
     paintQtySupply(product);
   } catch(error) {
     if(!current())return;
