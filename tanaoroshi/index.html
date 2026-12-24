@@ -119,6 +119,10 @@
   .log-shelf[open] summary { margin-bottom: 8px; }
   .qty-entry .request-check { display: flex; gap: 8px; align-items: center; font-size: 15px; }
   .request-check input { width: 20px; height: 20px; }
+  .qty-entry .memo-line { display: flex; gap: 8px; align-items: center; font-size: 14px; white-space: nowrap; }
+  .qty-entry .memo-line input { flex: 1; min-width: 0; min-height: 40px; margin: 0; padding: 6px 10px; font-size: 16px; }
+  .found-item p { margin: 6px 0; overflow-wrap: anywhere; }
+  .found-item .found-place { padding-left: 10px; border-left: 3px solid #D9D9DE; }
   .qty-meta, .qty-actions { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
   .qty-meta { font-size: 13px; color: #47534d; }
   .qty-meta button { flex: none; background: transparent; color: #264b3a; border: 0; padding: 6px; text-decoration: underline; }
@@ -298,7 +302,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.17.0';
+const APP_VERSION = 'v0.18.0';
 // 練習モード（?practice=1）。端末内の別の保存場所だけで動き、数量・担当・提出をサーバーへ送らない（practice.js）。
 const PRACTICE = new URLSearchParams(location.search).get('practice') === '1';
 if (PRACTICE) document.body.classList.add('practice');
@@ -1189,6 +1193,7 @@ SCREENS.report = async (params) => {
   const sum = r.summary;
   let h = `<div class="card"><h2>${esc(r.session.name)}</h2><div class="muted">${esc(statusText(r.session.status))}・対象 ${num(sum.inScopeItems)} 品・未 ${num(sum.uncountedItems)} 品・完了 ${sum.shelvesDone}／${sum.shelves} 棚</div></div>
     <button class="btn sec" data-act="discontinueList" data-id="${esc(r.session.sessionId)}">廃番変更依頼一覧</button>
+    <button class="btn sec" data-act="foundList" data-id="${esc(r.session.sessionId)}">廃番・管理外の発見品</button>
     <div class="tabs"><button class="${tab === 'progress' ? 'on' : ''}" data-act="repTab" data-tab="progress">進捗</button>
     <button class="${tab === 'diff' ? 'on' : ''}" data-act="repTab" data-tab="diff">差異</button>
     <button class="${tab === 'other' ? 'on' : ''}" data-act="repTab" data-tab="other">その他</button></div>`;
@@ -2078,8 +2083,8 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => { if (timersStarted) {flush(); scheduleSync(); checkStart();} });
 window.addEventListener('beforeunload', e => { if (myOps().length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
-<script src="employee.js?rev=c3b6a2615521"></script>
-<script src="practice.js?rev=079b936a1da2"></script>
+<script src="employee.js?rev=79963215819e"></script>
+<script src="practice.js?rev=f39f21e7dea7"></script>
 <script>startSingleTab();</script>
 </body>
 </html>

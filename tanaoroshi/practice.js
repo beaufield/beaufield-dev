@@ -15,6 +15,8 @@ const Practice = (() => {
     ['練習-3', '', '練習用 コーム（バーコードなし・3個と入力）', 'れんしゅうようこーむ', '個', '002'],
     ['練習-4', '2999999000048', '練習用 カラー剤（現物なし・0と入力）', 'れんしゅうようからー', '本', '002'],
   ];
+  // 棚の一覧には出ず、検索かバーコードで見つける廃番・在庫管理しない商品。
+  const FOUND = ['練習-5', '2999999000055', '練習用 旧シャンプー（廃番・検索して2本と入力）', 'れんしゅうようきゅうしゃんぷー', '本'];
   let me = null, catalog = null, db = null, liveSession = null;
   const dbKey = () => 'practice:server:' + me.userId;
 
@@ -58,7 +60,8 @@ const Practice = (() => {
   }
 
   const rowsOf = () => SAMPLES.map(([code, jan, name, kana, unit, tier]) =>
-    [code, jan, C.janKey(jan), name, kana, unit, SHELF, tier, false, null, true, null, 'normal']).concat(catalog.items);
+    [code, jan, C.janKey(jan), name, kana, unit, SHELF, tier, false, null, true, null, 'normal'])
+    .concat([[FOUND[0], FOUND[1], C.janKey(FOUND[1]), FOUND[2], FOUND[3], FOUND[4], '', '', true, null, false, null, 'catalog']], catalog.items);
   let index = null;
   const items = () => (index ??= C.buildItems(rowsOf()));
   const shelfRows = () => [[SHELF, true, 0, 'open', null, null, SAMPLES.length], ...catalog.shelves]
@@ -191,6 +194,7 @@ const Practice = (() => {
       ['手元の商品のバーコードを読んで、数量を保存する', all.some(e => ['scan', 'manual_jan'].includes(e.inputMethod))],
       ['バーコードのない商品を、一覧か検索から入力する', all.some(e => e.kind === 'item' && !readable(e))],
       ['現物がない商品に「0」を入力する', all.some(e => e.kind === 'item' && e.qty === 0)],
+      ['「旧シャンプー」を検索して、廃番の商品の数とメモを残す', all.some(e => e.kind === 'item' && e.qty > 0 && e.memo && items().byCode.get(e.code)?.review === 'catalog')],
       ['「自分の記録」で、入力した数を修正する', all.some(e => e.voidReason === 'undo' && e.voidedBy)],
       ['「練習棚」を提出する', db.submittedOnce],
     ];
@@ -217,7 +221,7 @@ if (PRACTICE) {
   SCREENS.home = () => {
     setChrome('棚卸しの練習');
     $('main').innerHTML = `<div class="card"><h2>試してみること</h2>${Practice.steps().map(([text, done]) => `<div class="row"><div class="main">${done ? '✅' : '⬜'} ${esc(text)}</div></div>`).join('')}
-        <p class="muted">「練習棚」は説明用の4品です。ほかの棚には実際の商品が並びます。入力はこのスマホの中だけに残るので、全員が同じ棚で同時に練習できます。</p></div>
+        <p class="muted">「練習棚」は説明用の4品で、廃番の「旧シャンプー」だけは検索で見つけます。ほかの棚には実際の商品が並びます。入力はこのスマホの中だけに残るので、全員が同じ棚で同時に練習できます。</p></div>
       <button class="btn pri" data-act="goPlaces">数える</button>
       <button class="btn sec" data-act="goMylog">自分の記録</button>
       <button class="btn sec" data-act="openHelp">使い方の手順書</button>

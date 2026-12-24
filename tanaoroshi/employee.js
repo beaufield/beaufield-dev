@@ -262,29 +262,28 @@ SCREENS.home = () => {
       `<button class="btn sec" data-act="discontinueList" data-id="${esc(sid())}">廃番変更依頼一覧</button><button class="btn sec" data-act="employeeTasks">${isAdmin() ? "同期状況・発見品・担当・再カウント" : "再カウントの依頼を確認"}</button>`,
     );
 };
+// 実施中は端末の写し、過去の棚卸しは取得した記録を使う。画面を離れたとき・取得できないときは null。
+async function sessionRecords(params, current) {
+  if (params.sessionId === sid()) return S;
+  $("main").innerHTML = '<p class="card">記録を読み込んでいます…</p>';
+  try {
+    const [master, state] = await Promise.all(["st_get_items", "st_get_state"].map(name => rpc(name, { sessionId: params.sessionId })));
+    if (!current()) return null;
+    if (!master.success || !state.success) throw new Error(errText(master.error || state.error));
+    const entries = state.entries.map(C.entryFromRow);
+    return { index: C.buildItems(master.items), view: C.computeView(new Map(entries.map(e => [e.id, e])), []),
+      users: state.users, session: state.session, shelves: parseShelves(master.shelves) };
+  } catch (e) {
+    if (current()) $("main").innerHTML = '<div class="errbox">一覧を取得できませんでした。</div><button class="btn sec" data-act="retryRecords">もう一度読み込む</button>';
+    return null;
+  }
+}
 // 棚卸しごとの有効な0個記録から、依頼のある商品をコード別にまとめる。
 SCREENS.discontinue = async params => {
   setChrome("廃番変更依頼一覧");
-  const current = () => cur().name === "discontinue" && cur().params === params;
-  let index, view, users, session;
-  if (params.sessionId === sid()) {
-    ({ index, view, users, session } = S);
-  } else {
-    $("main").innerHTML = '<p class="card">依頼を読み込んでいます…</p>';
-    try {
-      const [master, state] = await Promise.all(["st_get_items", "st_get_state"].map(name => rpc(name, { sessionId: params.sessionId })));
-      if (!current()) return;
-      if (!master.success || !state.success) throw new Error(errText(master.error || state.error));
-      index = C.buildItems(master.items);
-      const entries = state.entries.map(C.entryFromRow);
-      view = C.computeView(new Map(entries.map(e => [e.id, e])), []);
-      users = state.users;
-      session = state.session;
-    } catch (e) {
-      if (current()) $("main").innerHTML = '<div class="errbox">一覧を取得できませんでした。</div><button class="btn sec" data-act="retryDiscontinue">もう一度読み込む</button>';
-      return;
-    }
-  }
+  const records = await sessionRecords(params, () => cur().name === "discontinue" && cur().params === params);
+  if (!records) return;
+  const { index, view, users, session } = records;
   const groups = new Map();
   for (const e of view.active.values()) {
     if (!requestsDiscontinue(e)) continue;
@@ -299,6 +298,57 @@ SCREENS.discontinue = async params => {
     rows.map(([code, jan, name, total, unit, places]) => `<div class="card"><b>${esc(name)}</b><p>商品コード ${esc(code)}${jan ? "　JAN " + esc(jan) : ""}</p><p>全棚の実棚数　<b>${num(total)} ${esc(unit)}</b></p>${total > 0 ? "<p>現物の記録があります。廃番変更の前に、登録履歴と商品の取扱状況を確認してください。</p>" : ""}<div class="muted">依頼　${esc(places)}</div></div>`).join("");
   if ($("exportDiscontinue")) $("exportDiscontinue").onclick = () => download(fileBase(session) + "_廃番変更依頼.csv",
     C.toCsv([["商品コード","JAN","商品名","全棚の実棚数","単位","依頼した場所・担当"], ...rows]));
+};
+// 廃番・在庫管理しないなど、棚卸しの一覧にない商品の現物。販売管理へ入力するかを管理者が1品ずつ決める。
+const FOUND_STATE = { pending: "確認待ち", accepted: "入力する", excluded: "入力しない", normal: "棚卸しの対象（結果に入っています）" };
+function foundRows({ index, view, users, shelves, session }) {
+  const live = session.sessionId === sid();
+  const waiting = new Set(live ? S.employee.reviews.map(r => r.code) : index.list.filter(i => i.review === "pending").map(i => i.code));
+  const records = new Map([...waiting].map(code => [code, []]));
+  for (const e of view.active.values()) {
+    const item = e.kind === "item" && index.byCode.get(e.code);
+    if (!item || !needsDecision(item)) continue;
+    if (!records.has(e.code)) records.set(e.code, []);
+    records.get(e.code).push(e);
+  }
+  const order = { pending: 0, accepted: 1, excluded: 2, normal: 3 };
+  return [...records].map(([code, entries]) => {
+    const item = index.byCode.get(code) || { code, name: code, unit: "", jan: "", review: "pending" };
+    const state = waiting.has(code) ? "pending" : FOUND_STATE[item.review] ? item.review : "pending";
+    const places = new Map();
+    for (const e of entries) {
+      const key = C.location(e.place, e.tier) + "|" + e.userId;
+      const g = places.get(key) || { label: C.placeLabel(C.location(e.place, e.tier)), user: users[e.userId] || e.userId, qty: 0, memos: new Set() };
+      g.qty += e.qty;
+      entryMemos(e).forEach(m => g.memos.add(m));
+      places.set(key, g);
+    }
+    return { item, state, decidable: waiting.has(code) || ["accepted", "excluded"].includes(state), total: entries.reduce((sum, e) => sum + e.qty, 0), places: [...places.values()],
+      kinds: [item.discontinued && "廃番", unmanaged(item, shelves) ? "在庫管理しない" : !item.inScope && item.review !== "excluded" && !item.discontinued && "一覧外"].filter(Boolean) };
+  }).filter(r => r.state !== "normal" || r.total > 0)
+    .sort((a, b) => order[a.state] - order[b.state] || (a.item.code < b.item.code ? -1 : 1));
+}
+SCREENS.found = async params => {
+  setChrome("廃番・管理外の発見品");
+  if (!isAdmin()) { $("main").innerHTML = '<p class="card">管理者だけが開けます。</p>'; return; }
+  const records = await sessionRecords(params, () => cur().name === "found" && cur().params === params);
+  if (!records) return;
+  const { session } = records, rows = foundRows(records), waiting = rows.filter(r => r.state === "pending").length;
+  const live = session.sessionId === sid() && session.status === "counting";
+  const book = i => i.book == null ? "不明" : num(i.book) + " " + i.unit;
+  $("main").innerHTML = `<div class="card"><h2>${esc(session.name)}</h2><p>見つかった商品　<b>${rows.length} 品</b>（確認待ち ${waiting} 品）</p>
+      <p class="muted">「入力する」は棚卸しの結果に入り、「入力しない」はこの一覧にだけ残ります。販売管理には自動で入りません。${live ? "確定するまで選び直せます。「入力しない」の商品がまた見つかると、確認待ちに戻ります。" : ""}</p>
+      ${rows.length ? '<button class="btn sec" id="exportFound">一覧をCSV出力</button>' : "<p>見つかった商品はありません。</p>"}</div>` +
+    rows.map(r => `<div class="card found-item" data-code="${esc(r.item.code)}"><b>${esc(r.item.name)}</b> ${r.kinds.map(k => `<span class="tag">${esc(k)}</span>`).join("")}
+      <p>商品コード ${esc(r.item.code)}${r.item.jan ? "　JAN " + esc(r.item.jan) : ""}</p>
+      <p>見つかった数　<b>${num(r.total)} ${esc(r.item.unit)}</b><br>帳簿在庫（開始時）　${esc(book(r.item))}</p>
+      ${r.places.map(p => `<p class="found-place">${esc(p.label)}・${esc(p.user)}　${num(p.qty)} ${esc(r.item.unit)}${p.memos.size ? `<br>メモ：${esc([...p.memos].join("／"))}` : ""}</p>`).join("") || '<p class="found-place">有効な記録はありません（取り消し済み）。</p>'}
+      <p>判断　<b>${esc(FOUND_STATE[r.state])}</b></p>
+      ${r.decidable && live ? `<div class="grid2">${["accepted", "excluded"].map(k => `<button class="btn ${r.state === k ? "pri" : "sec"} sm" ${r.state === k ? "" : 'data-act="reviewItem"'} data-code="${esc(r.item.code)}" data-decision="${k}" aria-pressed="${r.state === k}">${r.state === k ? "✓ " : ""}${FOUND_STATE[k]}</button>`).join("")}</div>` : ""}</div>`).join("");
+  if ($("exportFound")) $("exportFound").onclick = () => download(fileBase(session) + "_廃番・管理外で見つかった商品.csv",
+    C.toCsv([["商品コード", "JAN", "商品名", "区分", "見つかった数", "単位", "帳簿在庫（開始時）", "場所と数", "見つけた人", "メモ", "判断"],
+      ...rows.map(r => [r.item.code, r.item.jan, r.item.name, r.kinds.join("・"), r.total, r.item.unit, r.item.book ?? "",
+        r.places.map(p => p.label + " " + p.qty).join("／"), [...new Set(r.places.map(p => p.user))].join("／"), [...new Set(r.places.flatMap(p => [...p.memos]))].join("／"), FOUND_STATE[r.state]])]));
 };
 const originalPlaces = SCREENS.places;
 SCREENS.places = () => {
@@ -320,7 +370,15 @@ SCREENS.places = () => {
 // バーコードで読めない商品。JANの空欄のほか、桁数・チェック数字が合わない番号も読取では一致しない。
 const unreadable = i => !C.eanCheckOk(i.jan);
 const itemTags = i => (unreadable(i) ? `<span class="tag warn">${i.jan ? "JAN読取不可" : "JANなし"}</span>` : "") +
-  (i.discontinued ? '<span class="tag">廃番</span>' : "");
+  (i.discontinued ? '<span class="tag">廃番</span>' : "") + (unmanaged(i) ? '<span class="tag">在庫管理しない</span>' : "");
+// 商品マスターで在庫管理「しない」の商品。見つけて記録した後は、棚番がないことで見分ける
+// （販売管理は「しない」にすると棚番が消える。棚番なしを対象から外した部分棚卸しでは見分けられない）。
+function unmanaged(i, shelves = S.shelves) {
+  return i.review === "catalog" || (i.review !== "normal" && i.shelf === "" && shelves.some(s => s.shelf === "" && s.inScope));
+}
+// 棚卸しの一覧にない商品と廃番の商品。数量にメモを添えられ、管理者の一覧に出る。
+const needsDecision = i => i.review !== "normal" || !i.inScope || i.discontinued;
+const entryMemos = e => (e.memo || "").split("\n").filter(m => m && m !== DISCONTINUE_REQUEST && m !== "連続スキャン");
 SCREENS.shelf = params => {
   const { shelf } = params;
   const tier = EMP.tier(shelf);
@@ -401,7 +459,7 @@ SCREENS.search = ({ place }) => {
       hits
         .map(
           (i) =>
-            `<div class="card"><button class="btn sec" data-act="pickSearch" data-code="${esc(i.code)}" data-place="${esc(place)}">${esc(i.name)}（${esc(i.code)}）</button><p>${itemTags(i)} ${esc(i.unit)}・定位置 ${esc(C.placeLabel(C.location(i.shelf, i.tier)))}${i.inScope ? "" : "・一覧外／発見登録"}</p>${sharedHtml(i, place, EMP.tier(place))}</div>`,
+            `<div class="card"><button class="btn sec" data-act="pickSearch" data-code="${esc(i.code)}" data-place="${esc(place)}">${esc(i.name)}（${esc(i.code)}）</button><p>${itemTags(i)} ${esc(i.unit)}・定位置 ${esc(C.placeLabel(C.location(i.shelf, i.tier)))}${i.inScope ? "" : "・棚卸しの一覧にない商品"}</p>${sharedHtml(i, place, EMP.tier(place))}</div>`,
         )
         .join("") ||
       ($("q").value.trim()
@@ -438,9 +496,10 @@ openQty = (item, place, method, janRaw) => {
   openSheet(`<section class="qty-entry"><div class="q-name">${esc(item.name)}</div>
     ${bookReference}
     <div class="qty-meta"><span>${method === "scan" ? "読取済み · " : ""}${esc(item.code)} · ${esc(locationLabel)} · ${esc(item.unit)}</span><button id="qtyHistory">登録履歴</button></div>
-    ${!item.inScope ? '<p class="qty-preview">一覧外の商品です。保存後に管理者が確認します。</p>' : ""}
+    ${needsDecision(item) ? `<p class="qty-preview">${itemTags(item)} ${item.review === "accepted" ? "管理者が「入力する」と決めた商品です。" : item.review === "excluded" ? "管理者が「入力しない」と決めた商品です。また見つけた数を残すと、管理者がもう一度確認します。" : item.inScope ? "廃番の商品です。" : "棚卸しの一覧にない商品です。販売管理へ入力するかは管理者が決めます。"}</p>` : ""}
     <div id="employeeHere"></div>
     <div class="q-val" id="employeeValue" aria-live="polite">数量</div><div class="keys">${[1,2,3,4,5,6,7,8,9,0].map(n => `<button data-ekey="${n}">${n}</button>`).join("")}<button data-ekey="back" aria-label="1桁消す">⌫</button><button data-ekey="clear">消去</button></div>
+    ${needsDecision(item) ? '<label class="memo-line">メモ<input type="text" id="itemMemo" maxlength="100" placeholder="任意。例：箱つぶれ、期限切れ" autocomplete="off"></label>' : ""}
     <label class="request-check hidden" id="requestLine"><input type="checkbox" id="requestDiscontinue">廃番変更を依頼する</label>
     <p class="qty-preview" id="employeePreview"></p>
     <div class="qty-actions"><button class="btn sec" id="employeeCancel">やめる</button><button class="btn pri" id="employeeSave">数量を保存</button></div></section>`);
@@ -451,6 +510,12 @@ openQty = (item, place, method, janRaw) => {
     $("employeeHere").querySelectorAll("[data-emode]").forEach(b => {
       b.onclick = () => {
         st.mode = b.dataset.emode;
+        // 数え直しは前の記録を置き換えるため、前のメモも引き継ぐ。書き始めた後は変えない。
+        const memo = $("itemMemo");
+        if (memo && memo.value === (st.memo || "")) {
+          st.memo = st.mode === "replace" ? [...new Set([...S.view.active.values()].filter(e => ids.includes(e.id)).sort((x, y) => (x.clientAt < y.clientAt ? -1 : 1)).flatMap(entryMemos))].join("／").slice(0, 100) : "";
+          memo.value = st.memo;
+        }
         $("employeeHere").querySelectorAll("[data-emode]").forEach(x => x.classList.toggle("on", x === b));
         update();
       };
@@ -475,7 +540,7 @@ openQty = (item, place, method, janRaw) => {
     $("employeeSave").textContent = st.saving ? "保存中…" : "数量を保存";
     if (st.saving) $("employeeSave").setAttribute("aria-busy","true");
     else $("employeeSave").removeAttribute("aria-busy");
-    $("sheetBody").querySelectorAll("[data-ekey],[data-emode],#employeeCancel,#qtyHistory,#requestDiscontinue")
+    $("sheetBody").querySelectorAll("[data-ekey],[data-emode],#employeeCancel,#qtyHistory,#requestDiscontinue,#itemMemo")
       .forEach(control => { control.disabled = st.saving; });
     const q = Number(st.value);
     const zero = st.value !== "" && q === 0;
@@ -545,7 +610,7 @@ openQty = (item, place, method, janRaw) => {
         inputMethod: method,
         janRaw: janRaw || "",
         expectedIds: ids,
-        memo: q === 0 && $("requestDiscontinue").checked ? DISCONTINUE_REQUEST : "",
+        memo: [$("itemMemo")?.value.trim(), q === 0 && $("requestDiscontinue").checked && DISCONTINUE_REQUEST].filter(Boolean).join("\n"),
       });
       if (ok) {
         const total = S.view.byKey.get(item.code + "|" + C.location(place,tier))?.qty ?? q;
@@ -575,7 +640,7 @@ handleJan = async (raw, method, place) => {
       "どの商品ですか？",
       "JANが重複しています。容量・色番・商品コードを確認してください。",
       hits
-        .map((i) => ({ key: i.code, label: i.name + "（" + i.code + "）" }))
+        .map((i) => ({ key: i.code, label: i.name + "（" + i.code + (i.discontinued ? "・廃番" : "") + (unmanaged(i) ? "・在庫管理しない" : "") + "）" }))
         .concat([{ key: "", label: "やめる" }]),
     );
     item = hits.find((i) => i.code === k);
@@ -1252,7 +1317,7 @@ SCREENS.employeeTasks = () => {
   let h =
     '<button class="btn sec" data-act="refreshEmployeeTasks">最新情報を更新</button>';
   if (isAdmin()) {
-    h += `<div class="card"><h2>対象範囲の確認</h2>${S.employee.reviews.map((i) => `<p>${esc(i.name)}（${esc(i.code)}） <button class="btn sec sm" data-act="reviewItem" data-code="${esc(i.code)}" data-decision="accepted">対象に含める</button><button class="btn sec sm" data-act="reviewItem" data-code="${esc(i.code)}" data-decision="excluded">対象外と確認</button></p>`).join("") || "<p>確認待ちはありません。</p>"}</div>`;
+    h += `<div class="card"><h2>廃番・管理外の発見品</h2><p>確認待ち　<b>${S.employee.reviews.length} 品</b></p><button class="btn sec" data-act="foundList" data-id="${esc(sid())}">一覧を開いて、入力するか決める</button></div>`;
     h += `<div class="card"><h2>不明品</h2>${
       [...S.view.active.values()]
         .filter((e) => e.kind === "unknown")
@@ -1376,7 +1441,14 @@ Object.assign(ACT, {
       if (cur().name === "discontinue" && cur().params.sessionId === d.id) render();
     }
   },
-  retryDiscontinue: render,
+  foundList: async d => {
+    go("found", { sessionId: d.id });
+    if (d.id === sid()) {
+      await fetchState(false).catch(() => {});
+      if (cur().name === "found" && cur().params.sessionId === d.id) render();
+    }
+  },
+  retryRecords: render,
   editMyEntry: async d => {
     const e = S.view.active.get(d.id);
     if (!e || e.userId !== S.me.userId || S.session?.status !== "counting") return toast("この記録は修正できません", "error");
@@ -1578,27 +1650,13 @@ Object.assign(ACT, {
       back();
     }
   },
+  // 確定までは何度でも選び直せるので、確認画面は挟まない。
   reviewItem: async (d) => {
-    const x = await ask(
-      "対象範囲の確認",
-      "採用・除外する理由を残してください。",
-      [
-        { key: "ok", label: "記録する" },
-        { key: "cancel", label: "やめる" },
-      ],
-      { placeholder: "理由" },
-    );
-    if (
-      x.key === "ok" &&
-      x.value &&
-      (await employeeAction("review", {
-        code: d.code,
-        decision: d.decision,
-        reason: x.value,
-      }))
-    ) {
+    const label = FOUND_STATE[d.decision];
+    if (await employeeAction("review", { code: d.code, decision: d.decision, reason: label })) {
       await reloadEmployee();
       render();
+      toast(`${label}：${S.index.byCode.get(d.code)?.name || d.code}`);
     }
   },
   resolveConflict: async (d) => {
