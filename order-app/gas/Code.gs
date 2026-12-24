@@ -26,7 +26,7 @@ const AUTH_SHEET_ID   = _PROPS.getProperty('AUTH_SHEET_ID');
 const UPDATE_SECRET   = _PROPS.getProperty('UPDATE_SECRET');   // 商品マスター更新用（Power Automate連携）
 const DB_URL          = _PROPS.getProperty('DB_URL');          // §8: SupabaseプロジェクトURL（例 https://xxxx.supabase.co）
 const DB_SECRET_KEY   = _PROPS.getProperty('DB_SECRET_KEY');   // §8: service_role相当のsecret key（apikeyヘッダーにのみ使う）
-const VERSION         = 'v1.41.5';
+const VERSION         = 'v1.42.2';
 const APP_NAME        = 'order-app';
 const CACHE_TTL_SESSION = 60; // 権限変更・ログアウトを最大1分で反映
 let _requestMetric = null;
@@ -229,12 +229,21 @@ function _normalizePemKey_(raw) {
 function issueDbJwt_(auth, app, sessionExpiresAt) {
   const now = Math.floor(Date.now() / 1000);
   const exp = Math.min(Math.floor(sessionExpiresAt / 1000), now + (app === 'yoyaku-kanri' ? 300 : DB_JWT_TTL_SEC));
-  const header  = { alg: 'RS256', typ: 'JWT', kid: _PROPS.getProperty('DB_JWT_KID') };
+  // 問屋商品マスター（wholesale）は別の Supabase プロジェクトなので、専用の鍵で署名する。
+  // 鍵が未設定なら発行しない（発注アプリの鍵で代わりに署名しない）
+  const ws = app === 'wholesale';
+  const kid = _PROPS.getProperty(ws ? 'WS_JWT_KID' : 'DB_JWT_KID');
+  const pemRaw = _PROPS.getProperty(ws ? 'WS_JWT_PRIVATE_KEY' : 'DB_JWT_PRIVATE_KEY');
+  if (ws && (!kid || !pemRaw)) throw new Error('WHOLESALE_KEY_MISSING');
+  const header  = { alg: 'RS256', typ: 'JWT', kid: kid };
   const payload = { iss: 'beaufield-order-gas', aud: 'authenticated', role: 'authenticated',
                     sub: uuidFromUserId_(auth.user_id), app: app, user_id: auth.user_id, iat: now, exp: exp };
-  if (app === 'stocktake' || app === 'yoyaku-kanri') payload.app_role = auth.role;
-  const input = b64url_(JSON.stringify(header)) + '.' + b64url_(JSON.stringify(payload));
-  const pem = _normalizePemKey_(_PROPS.getProperty('DB_JWT_PRIVATE_KEY'));
+  if (app === 'stocktake' || app === 'yoyaku-kanri' || ws) payload.app_role = auth.role;
+  if (ws) payload.name = auth.name; // 問屋商品マスターの画面と操作の記録に出す表示名
+  // b64url_ は日本語を「?」にするため、英数字だけの書き方（\\uXXXX）に直してから渡す（日本語がなければ何も変わらない）
+  const body = JSON.stringify(payload).replace(/[^\x00-\x7f]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+  const input = b64url_(JSON.stringify(header)) + '.' + b64url_(body);
+  const pem = _normalizePemKey_(pemRaw);
   const sig = Utilities.computeRsaSha256Signature(input, pem);
   return { token: input + '.' + b64url_(sig), exp: exp };
 }
@@ -972,7 +981,7 @@ function doPost(e) {
   // app_name が order-app・stock-report・stocktake のいずれでもありうるため、
   // getStockReport と同じ位置（固定 'order-app' 検証より前）で特別扱いする
   if (action === 'issueDbToken') {
-    const DB_TOKEN_APPS = ['order-app', 'stock-report', 'stocktake', 'yoyaku-kanri'];
+    const DB_TOKEN_APPS = ['order-app', 'stock-report', 'stocktake', 'yoyaku-kanri', 'wholesale'];
     const dbApp = DB_TOKEN_APPS.indexOf(p.app) !== -1 ? p.app : 'order-app';
     if (dbApp === 'yoyaku-kanri' && !ykEnabled_('YOYAKU_DB_ENABLED')) return jsonResponse({ success: false, error: 'YOYAKU_DISABLED' });
     const dbAuth = dbApp === 'yoyaku-kanri' ? ykFreshAuth_(p.session_token || '') : validateSession(p.session_token || '', dbApp);
@@ -1390,9 +1399,16 @@ function updateProductMasterFromDrive() {
   const csvText = file.getBlob().getDataAsString('Shift-JIS');
   const rows    = parseCSVText(csvText);
   if (rows.length < 2) throw new Error('CSVが空か1行のみです');
+  // 24時間はBモール在庫同期（MASTER_STALE）と同じ基準
+  const ageHours = (Date.now() - file.getLastUpdated().getTime()) / 3600000;
+  if (ageHours > 24) throw new Error('商品.CSVが' + Math.round(ageHours) + '時間更新されていません。取り込みを中止しました');
 
   const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
   let sh = ss.getSheetByName(SHEET_PRODUCTS);
+  const before = sh ? sh.getLastRow() : 0;
+  if (before > 100 && rows.length < before * 0.95) {
+    throw new Error('商品.CSVの行数が急に減っています（' + before + '行→' + rows.length + '行）。取り込みを中止しました');
+  }
   if (!sh) sh = ss.insertSheet(SHEET_PRODUCTS);
 
   sh.clearContents();
@@ -1403,7 +1419,10 @@ function updateProductMasterFromDrive() {
   PropertiesService.getScriptProperties().setProperty('PM_UPDATED_AT', updatedAt);
   Logger.log('✅ 商品マスター更新完了: ' + (rows.length - 1) + '件 (' + updatedAt + ')');
 
-  return ingestProductRowsToDb_(rows); // §8 G4: シート書き込みはそのまま残し、DBへも取り込む（失敗してもここでは投げない）
+  // シート書き込みは残したうえで、DB取込の失敗はトリガーの失敗として知らせる
+  const ingested = ingestProductRowsToDb_(rows);
+  if (!ingested || !ingested.ok) throw new Error('商品マスターのDB取込に失敗しました: ' + (ingested && ingested.step));
+  return ingested;
 }
 
 // §8 G4: getProductMasterと完全に同じ列の読み方でDB送信用の行を作る（共通化）
