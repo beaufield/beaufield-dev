@@ -12,7 +12,7 @@
  *   SYNC_TOKEN    … 同期スクリプト用の共有シークレット（ランダム長文字列）
  */
 
-const VERSION = 'v1.14.0';
+const VERSION = 'v1.15.0';
 const APP_NAME = 'project-dashboard';
 const CACHE_TTL_SESSION = 60; // 権限変更・ログアウトを最大1分で反映
 let _requestMetric = null;
@@ -921,7 +921,8 @@ const JOB_ALERT_NAMES = Object.freeze({
   'project-dashboard-sync': 'ダッシュボード同期',
   'sales-db-import': '売上DB日次取り込み',
   'order-app-weekly-analysis': '発注提案の週次需要分析',
-  'bmall-calendar-update': 'Bモール営業日カレンダー更新'
+  'bmall-calendar-update': 'Bモール営業日カレンダー更新',
+  'powerbi-tokuisaki-refresh': 'Power BI 得意先(EDIT)の自動更新'
 });
 
 // エディタから本人が実行する初回の認可・個人宛1通の設定テスト専用。
@@ -933,7 +934,7 @@ function testPrivateJobAlert() {
   let response;
   try {
     response = UrlFetchApp.fetch(endpoint, {method: 'post', contentType: 'application/json',
-      payload: JSON.stringify({body: {text: '【設定テスト】自動処理の失敗通知です。\nこれは通知先の確認であり、業務処理の障害ではありません。\n正常時は通知せず、対象4ジョブの失敗を検出した場合だけ通知します。'}}),
+      payload: JSON.stringify({body: {text: '【設定テスト】自動処理の失敗通知です。\nこれは通知先の確認であり、業務処理の障害ではありません。\n正常時は通知せず、対象' + Object.keys(JOB_ALERT_NAMES).length + 'ジョブの失敗を検出した場合だけ通知します。'}}),
       muteHttpExceptions: true, followRedirects: false});
   } catch (err) { throw new Error('ALERT_DELIVERY_UNKNOWN'); }
   if (response.getResponseCode() < 200 || response.getResponseCode() >= 300) {
@@ -946,7 +947,7 @@ function reportJobHealth_(p) {
   const observedAt = syncTimestamp_(p.observed_at);
   const now = Date.now();
   if (!Number.isFinite(observedAt) || observedAt > now + 300000 || observedAt < now - 86400000 ||
-      !Array.isArray(p.jobs) || !p.jobs.length || p.jobs.length > 4) {
+      !Array.isArray(p.jobs) || !p.jobs.length || p.jobs.length > Object.keys(JOB_ALERT_NAMES).length) {
     return {success: false, error: 'INVALID_JOB_REPORT'};
   }
   const seen = new Set();
