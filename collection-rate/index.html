@@ -402,7 +402,7 @@ td.wrapc .badge:first-child { margin-left: 0; }
 // GAS_URL は公開しても、ポータルのセッションが無ければ SESSION_INVALID しか返らない
 const GAS_URL     = 'https://script.google.com/macros/s/AKfycbzMlPPjN1klOBlqbFhKTzDbFtHd2WP1DSXpNzgvG3eJ9WQN2LwmsfsjJ9jWvaprtJ14/exec';
 const PORTAL_URL  = 'https://beaufield.github.io/beaufield-dev/';
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.5.1';
 const ALL_REP = '__ALL__';   // 担当者別の「全社」行を選んだとき（全担当の得意先明細を出す）
 // ローカル確認用: localhost で ?mock=1 のときだけ data/mock.json（variant=xxx なら data/mock_xxx.json）を読む
 const IS_LOCAL = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
@@ -418,7 +418,7 @@ const EX_CONFIRM = '過去の月の回収率もすべて変わります。よろ
 
 document.getElementById('footer').textContent = '営業別 回収率 v' + APP_VERSION + ' | Beaufield（社内限定）';
 
-let session = null, DATA = null, selMonth = null, selRep = null, busy = false, invalidStreak = 0;
+let session = null, DATA = null, selMonth = null, monthPicked = false, selRep = null, busy = false, invalidStreak = 0;
 let selView = readView(), lastLoad = null, adminNote = null;
 const $ = function (id) { return document.getElementById(id); };
 const esc = function (s) { return String(s).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); };
@@ -652,14 +652,19 @@ function renderSeg() {
   });
 }
 
-// 対象月の選択肢: 選んだビューに数字がある月だけ。選択中の月が無ければ、そのビューの最新の月（合算はそろっている月を優先）
+// そのビューで最初に出す月＝最新の月（合算は15日〆・末日〆がそろっている最新の月を優先）
+function latestMonth(ms, view) {
+  const done = view === '合算' ? ms.filter(function (m) { return DATA.byMonth[m].complete; }) : ms;
+  return (done.length ? done : ms)[(done.length ? done : ms).length - 1];
+}
+// 対象月の選択肢: 選んだビューに数字がある月だけ。月を自分で選んでいなければ（monthPicked）、そのビューの最新の月にする
 function buildMonthSel() {
   const ms = monthsOf(selView);
   if (!ms.length) { selMonth = null; $('monthSel').innerHTML = ''; $('monthSel').disabled = true; return; }
   $('monthSel').disabled = false;
-  if (!selMonth || ms.indexOf(selMonth) < 0) {
-    const done = selView === '合算' ? ms.filter(function (m) { return DATA.byMonth[m].complete; }) : ms;
-    selMonth = (done.length ? done : ms)[(done.length ? done : ms).length - 1];
+  if (!monthPicked || !selMonth || ms.indexOf(selMonth) < 0) {
+    selMonth = latestMonth(ms, selView);
+    monthPicked = false;
   }
   $('monthSel').innerHTML = ms.slice().reverse().map(function (m) {
     return '<option value="' + m + '"' + (m === selMonth ? ' selected' : '') + '>' + monthLabel(m) +
@@ -1559,7 +1564,11 @@ Array.prototype.forEach.call(document.querySelectorAll('#seg button'), function 
     render();
   });
 });
-$('monthSel').addEventListener('change', function () { selMonth = this.value; render(); });
+$('monthSel').addEventListener('change', function () {
+  selMonth = this.value;
+  monthPicked = selMonth !== latestMonth(monthsOf(selView), selView);   // 最新の月に戻したら、また最新に合わせる
+  render();
+});
 $('reloadBtn').addEventListener('click', function () { if (isDelayPage()) DELAY = null; if (isCollectPage()) SCHED = null; load(); });
 Array.prototype.forEach.call(document.querySelectorAll('#pageSeg button'), function (b) {
   b.addEventListener('click', function () { location.hash = { delay: '#delay', collect: '#collect' }[b.getAttribute('data-p')] || ''; });
