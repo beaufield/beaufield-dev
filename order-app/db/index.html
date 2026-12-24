@@ -1702,7 +1702,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.118.0-db';
+const APP_VERSION    = 'v1.118.1-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -5286,6 +5286,12 @@ async function _checkOrderEntry(entry) {
   );
 }
 
+// 送り直してよいのは、今のカートに結び付いている発注と、注文が社外で済んでいるWeb記録だけ。
+// 破棄・数量変更・新しい発注で手放した内容を、あとから勝手に登録しない。
+function _orderEntryMayResend(entry) {
+  return entry.requestId === orderRequestId || (entry.params && entry.params.outputType === 'Web記録');
+}
+
 async function _recoverOrderEntry(entry) {
   _markOrderEntry(entry, 'CHECKING');
   let check;
@@ -5306,6 +5312,11 @@ async function _recoverOrderEntry(entry) {
     throw new GasOutcomeUnknownError(new Error('status unknown'));
   }
 
+  // 照会を待つ間にカートが破棄・変更されていたら送り直さない
+  if (!_orderEntryMayResend(entry)) {
+    _markOrderEntry(entry, 'UNKNOWN', 'cart detached');
+    throw new GasOutcomeUnknownError(new Error('cart detached'));
+  }
   // 未検出は未登録の確定ではない。同じrequestId・同じ固定payloadで1回だけ収束再送する。
   // UNKNOWNは照会を済ませてから、実際の再送直前に専用注文の条件を検査する。
   try { neiGuardItems(JSON.parse(entry.params.items),entry.params.supplierCode); SatoOxOrderForm.guard(JSON.parse(entry.params.items),entry.params.supplierCode,entry.params.date); }
@@ -5390,6 +5401,24 @@ async function recoverPendingOrders(manual = false) {
   }
   let completed = 0;
   for (const entry of rows) {
+    if (!_orderEntryMayResend(entry)) {
+      // カートから離れた発注は照会だけ行う。1時間たっても登録がなければ控えを消して知らせる
+      try {
+        const check = await _checkOrderEntry(entry);
+        const label = entry.params.supplierName ? entry.params.supplierName + 'の' : '';
+        if (check && check.state === 'COMPLETE') {
+          _completeOrderEntry(entry, _confirmedOrderNoFromCheck(entry, check), check); completed++;
+          showToast(`破棄または変更した${label}発注が登録されていました。履歴で確認し、不要なら削除してください`, 'error');
+        } else if (check && check.state === 'NOT_FOUND_NOW' && Date.now() - entry.createdAt > 60 * 60 * 1000) {
+          _removeOrderOutbox(entry.requestId);
+          showToast(`${label}発注は登録されていません。必要ならもう一度発注してください`, 'error');
+        }
+      } catch(e) {
+        if (e && e.code === 'ORDER_NO_LONGER_ACTIVE') { completed++; continue; }
+        console.warn('[order outbox] detached check pending:', e);
+      }
+      continue;
+    }
     if (Date.now() - entry.createdAt > ORDER_OUTBOX_AUTO_RECOVER_MS) {
       // 古いNOT_FOUNDを自動再送すると、忘れた頃に発注を新規作成しうる。照会だけに留める。
       try {
