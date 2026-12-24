@@ -24,8 +24,8 @@
   .hd { position: sticky; top: 0; z-index: 20; display: grid; grid-template-columns: 88px 1fr 88px; align-items: center;
     min-height: 52px; padding: 0 8px; padding-top: env(safe-area-inset-top); background: var(--header-bg); color: #fff; }
   .hd-back { background: none; border: 0; color: var(--primary); text-align: left; padding: 12px 4px; font-size: 16px; }
-  .hd-title { text-align: center; font-weight: 700; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .hd-user { text-align: right; font-size: 13px; color: #c7c7cc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hd-title { grid-column: 2; text-align: center; font-weight: 700; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hd-user { grid-column: 3; text-align: right; font-size: 13px; color: #c7c7cc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   /* 送信状態の帯 */
   .band { position: sticky; top: 52px; z-index: 19; padding: 10px 14px; font-size: 15px; font-weight: 600; }
@@ -225,6 +225,18 @@
   .feedback-stack .band { position: static; }
   .save-receipt { background: #f1f8f4; color: #193d2a; border-left: 4px solid #36714c; padding: 5px 12px; font-size: 14px; line-height: 1.35; }
   .save-receipt strong, .save-receipt span { display: block; overflow-wrap: anywhere; }
+  /* 練習モード。どの画面でも本番と見分けられるよう、色と帯を変える。 */
+  .practice { --bg: #DCE9FA; --header-bg: #1B4F91; --primary: #FFE08A; --primary-dark: #1B4F91; }
+  .practice .btn.pri, .practice .hd-back, .practice .help-top button { color: #14243a; }
+  .practice .hd-back, .practice .help-top button { color: #FFE08A; }
+  #practiceBar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; background: #FFE08A; color: #14243a; font-size: 14px; font-weight: 700; line-height: 1.35; }
+  #practiceBar button { flex: none; min-height: 44px; padding: 6px 12px; border: 1px solid #14243a; border-radius: 9px; background: #fff; color: #14243a; font-weight: 700; }
+  #practiceBar.live { background: #B3261E; color: #fff; }
+  .practice .scan-top { background: #1B4F91; }
+  .practice .scan-top::after, .practice .sheet-body::before { content: '練習中 · 本番には入りません'; display: block; box-sizing: border-box; background: #FFE08A; color: #14243a; font-weight: 700; font-size: 13px; text-align: center; border-radius: 8px; padding: 3px 8px; }
+  .practice .scan-top { flex-wrap: wrap; }
+  .practice .scan-top::after { flex: 1 0 100%; }
+  .practice .sheet-body::before { margin-bottom: 8px; }
   .save-receipt[data-state="failed"] { background: #fff1e8; color: #743718; border-color: #9a4a1c; }
 </style>
 <script defer src="../portal/session-activity.js?v=1"></script>
@@ -235,7 +247,7 @@
   <div class="hd-title" id="hdTitle">棚卸し</div>
   <div class="hd-user" id="hdUser"></div>
 </header>
-<div class="feedback-stack"><div id="band" class="band hidden"></div>
+<div class="feedback-stack"><div id="practiceBar" class="hidden"></div><div id="band" class="band hidden"></div>
 <div id="shelfReceipt" class="save-receipt hidden" role="status" aria-atomic="true"><strong></strong><span></span></div></div>
 <main id="main"><div class="card"><p class="muted">読み込んでいます…</p></div></main>
 <div class="ver"><button type="button" class="help-link" data-act="openHelp">使い方を見る</button><span id="ver"></span></div>
@@ -286,15 +298,18 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.16.0';
+const APP_VERSION = 'v0.17.0';
+// 練習モード（?practice=1）。端末内の別の保存場所だけで動き、数量・担当・提出をサーバーへ送らない（practice.js）。
+const PRACTICE = new URLSearchParams(location.search).get('practice') === '1';
+if (PRACTICE) document.body.classList.add('practice');
 const DISCONTINUE_REQUEST = '廃番変更依頼';
 const requestsDiscontinue = e => e.kind === 'item' && e.qty === 0 && (e.memo || '').split('\n').includes(DISCONTINUE_REQUEST);
 const C = window.StCore;
 const STOCK = C.STOCK;
 const SESSION_KEY = 'bf_session';
 const TOKEN_KEY = 'bf_tanaoroshi_token';
-const DEVICE_KEY = 'bf_tanaoroshi_device';
-const PREF_KEY = 'bf_tanaoroshi_pref';
+const DEVICE_KEY = PRACTICE ? 'bf_tanaoroshi_practice_device' : 'bf_tanaoroshi_device';
+const PREF_KEY = PRACTICE ? 'bf_tanaoroshi_practice_pref' : 'bf_tanaoroshi_pref';
 
 /* ============================================================
    状態
@@ -452,7 +467,7 @@ function idbOpen() {
   return new Promise((resolve, reject) => {
     if (!window.indexedDB) return reject(new Error('NO_IDB'));
     let r;
-    try { r = indexedDB.open('bf_tanaoroshi', 1); } catch (e) { return reject(e); }
+    try { r = indexedDB.open(PRACTICE ? 'bf_tanaoroshi_practice' : 'bf_tanaoroshi', 1); } catch (e) { return reject(e); }
     r.onupgradeneeded = () => {
       const d = r.result;
       d.createObjectStore('kv');
@@ -530,6 +545,12 @@ async function issueToken() {
 }
 // 棚卸しのDB関数を呼ぶ。通信失敗・5xx は NetError を投げる（書き込みは entryId で二重計上しないので再送してよい）
 async function rpc(name, p, opt) {
+  return PRACTICE ? practiceRpc(name, p || {}) : remoteRpc(name, p, opt);
+}
+// 練習中に通信してよいのは、本人の確認と商品名の一覧（どちらも読むだけ）。ほかは呼ばれても送らない。
+const PRACTICE_READS = ['st_whoami', 'st_practice_catalog'];
+async function remoteRpc(name, p, opt) {
+  if (PRACTICE && !PRACTICE_READS.includes(name)) throw new Error('PRACTICE_BLOCKED');
   opt = opt || {};
   let tok = await getToken();
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -591,7 +612,7 @@ const ERR_TEXT = {
   NO_PRODUCTS: '商品マスターが空です', OP_CONFLICT: '同じ操作が別の内容で送られました', BAD_ENTRY: '記録の形が正しくありません',
   QTY_INVALID: '数量が正しくありません', ITEM_UNKNOWN: '商品が見つかりません', PLACE_INVALID: '数えた場所が今回の対象外です',
   ENTRY_CONFLICT: '同じ記録が別の内容で送られました', NOT_OWNER: '他の人の記録は取り消せません', NOT_IN_SCOPE: '今回の対象の棚ではありません',
-  NOT_COMPLETE: '未計数の商品があります。途中で離れる場合は「担当を外す」を押してください', NOT_READY: '確定の条件を満たしていません', BAD_STATE: 'この状態ではできません', DB_ERROR: 'サーバーでエラーが起きました',
+  NOT_COMPLETE: '未計数の商品があります。途中で離れる場合は「担当を外す」を押してください', PRACTICE_ONLY: '練習モードでは使えません', NOT_READY: '確定の条件を満たしていません', BAD_STATE: 'この状態ではできません', DB_ERROR: 'サーバーでエラーが起きました',
 };
 const errText = code => ERR_TEXT[code] || ('エラー: ' + code);
 
@@ -936,7 +957,7 @@ const SCREENS = {};
 SCREENS.home = () => {
   setChrome('棚卸し');
   let h = '';
-  const help = '<button class="btn sec" data-act="openHelp">使い方の手順書</button>';
+  const help = '<button class="btn sec" data-act="openHelp">使い方の手順書</button><button class="btn sec" data-act="practiceStart">練習モードを開く</button>';
   if (!S.session) {
     h += `<div class="card"><h2>実施中の棚卸しはありません</h2><p class="muted">${isAdmin() ? '下のボタンから始めてください。' : '管理者が始めると自動的に表示されます（15秒ごとに確認）。'}</p></div>`;
     if (isAdmin()) h += `<button class="btn pri" data-act="goStart">新しい棚卸しを始める</button><button class="btn sec" data-act="goHistory">過去の棚卸し</button>`;
@@ -1195,6 +1216,7 @@ SCREENS.report = async (params) => {
       <div class="grid2"><select id="repSort"><option value="amount" ${sort === 'amount' ? 'selected' : ''}>差額の大きい順</option>
       <option value="diff" ${sort === 'diff' ? 'selected' : ''}>差の大きい順</option><option value="shelf" ${sort === 'shelf' ? 'selected' : ''}>棚番順</option></select>
       <label class="toggle" style="padding:0 4px">差がある商品だけ<input type="checkbox" id="repOnly" ${params.onlyDiff ? 'checked' : ''}></label></div>
+      ${live ? '<p class="muted" style="margin:8px 2px 0">商品の行を押すと、場所ごとの内訳を見て再カウントを依頼できます。</p>' : ''}
       <div class="scrollx" style="margin-top:8px"><table class="rep"><thead><tr><th>商品</th><th>帳簿</th><th>棚</th><th>スト</th><th>実数</th><th>差</th><th>差額</th></tr></thead><tbody>
       ${rows.slice(0, 400).map(x => `<tr ${live ? `data-act="repItem" data-code="${esc(x.code)}"` : ''}><td>${esc(x.name)}<div class="muted">${esc(x.code)}・${esc(C.shelfLabel(x.shelf))}${x.tier ? '-' + esc(x.tier) : ''}${x.counted ? '' : '・<b>未</b>'}</div></td>
         <td>${x.bookQty == null ? '－' : num(x.bookQty)}</td><td>${x.shelfQty == null ? '' : num(x.shelfQty)}</td><td>${x.stockQty == null ? '' : num(x.stockQty)}</td>
@@ -1900,7 +1922,7 @@ async function startSingleTab() {
   if (!navigator.locks?.request) return boot(false);
   let entered=false;
   try {
-    await navigator.locks.request('bf-stocktake-input',{ifAvailable:true},async lock=>{
+    await navigator.locks.request(PRACTICE ? 'bf-stocktake-practice' : 'bf-stocktake-input',{ifAvailable:true},async lock=>{
       if (!lock) {
         showFatal('別のタブで棚卸しを開いています',
           '元の画面で続けてください。こちらで続ける場合は、元の画面で下書きを保存し、同期後に元のタブを閉じてください。',
@@ -1996,6 +2018,7 @@ async function boot(single=false) {
     } catch (e) {
       if (e instanceof AuthError) return showAuthProblem();
       if (e.message === 'EMPLOYEE_SCHEMA_REQUIRED') return showFatal('アプリの更新準備中です', '棚・段の記録に対応するデータベース更新が必要です。管理者へ連絡してください。');
+      if (e.message === 'PRACTICE_NOT_READY') return showFatal('練習モードはまだ使えません', 'サーバーの更新後に使えるようになります。', '<button class="btn dark" data-act="practiceEnd">本番の画面へ戻る</button>');
       // 電波が無い: 前回の写しが端末にあれば、それで開いて入力を続けられるようにする（送信は回復後に自動）
       if (i === 0 && await bootOffline()) return;
       if (i >= 2) {
@@ -2055,7 +2078,8 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => { if (timersStarted) {flush(); scheduleSync(); checkStart();} });
 window.addEventListener('beforeunload', e => { if (myOps().length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
-<script src="employee.js?rev=23d8946dab97"></script>
+<script src="employee.js?rev=c3b6a2615521"></script>
+<script src="practice.js?rev=079b936a1da2"></script>
 <script>startSingleTab();</script>
 </body>
 </html>
