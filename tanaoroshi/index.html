@@ -302,7 +302,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.18.1';
+const APP_VERSION = 'v0.19.0';
 // 練習モード（?practice=1）。端末内の別の保存場所だけで動き、数量・担当・提出をサーバーへ送らない（practice.js）。
 const PRACTICE = new URLSearchParams(location.search).get('practice') === '1';
 if (PRACTICE) document.body.classList.add('practice');
@@ -616,7 +616,7 @@ const ERR_TEXT = {
   NO_PRODUCTS: '商品マスターが空です', OP_CONFLICT: '同じ操作が別の内容で送られました', BAD_ENTRY: '記録の形が正しくありません',
   QTY_INVALID: '数量が正しくありません', ITEM_UNKNOWN: '商品が見つかりません', PLACE_INVALID: '数えた場所が今回の対象外です',
   ENTRY_CONFLICT: '同じ記録が別の内容で送られました', NOT_OWNER: '他の人の記録は取り消せません', NOT_IN_SCOPE: '今回の対象の棚ではありません',
-  NOT_COMPLETE: '未計数の商品があります。途中で離れる場合は「担当を外す」を押してください', PRACTICE_ONLY: '練習モードでは使えません', NOT_READY: '確定の条件を満たしていません', BAD_STATE: 'この状態ではできません', DB_ERROR: 'サーバーでエラーが起きました',
+  NOT_COMPLETE: 'まだ数えていない商品があります。数えた分は残るので、途中のままほかの棚へ移ってもかまいません', ZONE_IN_USE: '減らす場所で、もう担当か記録があります。数えた記録を残すため、減らせません', PRACTICE_ONLY: '練習モードでは使えません', NOT_READY: '確定の条件を満たしていません', BAD_STATE: 'この状態ではできません', DB_ERROR: 'サーバーでエラーが起きました',
 };
 const errText = code => ERR_TEXT[code] || ('エラー: ' + code);
 
@@ -952,13 +952,13 @@ function totals() {
 function statusHtml(it, place) {
   // 進捗・提出と同じ商品コード単位で判定する。数量0の現物確認も計数済み。
   const all = S.view.byCode.get(it.code);
-  let h = all ? `<div class="st-done">計数済み</div><div>合計 <b>${num(all.total)} ${esc(it.unit)}</b></div>`
-    : '<div class="st-none">未計数</div>';
+  let h = all ? `<div class="st-done">数えました</div><div>合計 <b>${num(all.total)} ${esc(it.unit)}</b></div>`
+    : '<div class="st-none">まだ</div>';
   if (all && place !== undefined) {
     h = (all.shelves.has(place)
-      ? `<div class="st-done">計数済み<br>この場所 ${num(all.shelves.get(place))} ${esc(it.unit)}</div>`
-      : place === '' || it.review === 'accepted' ? '<div class="st-done">別置きで計数済み</div>'
-      : '<div class="st-none">他の場所で計数済み<br>この場所は未確認</div>') +
+      ? `<div class="st-done">数えました<br>この場所 ${num(all.shelves.get(place))} ${esc(it.unit)}</div>`
+      : place === '' || it.review === 'accepted' ? '<div class="st-done">ほかの場所で<br>数えました</div>'
+      : '<div class="st-none">ほかの場所で数えました<br>この棚はまだ</div>') +
       `<div>全場所合計 ${num(all.total)} ${esc(it.unit)}</div>`;
   }
   if (all?.pending) h += '<div class="st-pend">端末保存・送信待ち</div>';
@@ -1063,7 +1063,7 @@ SCREENS.shelf = ({ shelf }) => {
 // ---------- S7 ストック ----------
 SCREENS.stock = ({shelf:zone=STOCK}={}) => {
   const mine = [...S.view.active.values()].filter(e => e.place === zone).sort((a,b)=>(b.clientAt||'').localeCompare(a.clientAt||''));
-  $('main').innerHTML = '<div class="card">担当する区画の現物だけを入力してください。</div>' +
+  $('main').innerHTML = '<div class="card">自分が受け持つ場所にある商品だけを入力してください。商品の一覧は決まっていないので、バーコードか検索で1品ずつ入れます。</div>' +
     (mine.length ? '<div class="list">' + mine.map(e => entryRowHtml(e,true)).join('') + '</div>' : '<div class="card">まだ記録はありません。</div>');
 };
 function entryRowHtml(e, withUndo, withEdit = false) {
@@ -1132,6 +1132,11 @@ SCREENS.mylog = (params) => {
   }
 };
 
+// ストックを何人で分けるか。開始画面と、始めた後の変更画面で同じ説明を使う。
+const zonesText = n => n > 1 ? `${n}つに分ける（${n}人で数える）` : '分けない（1人で数える）';
+const stockZonesHtml = zones => `<label><b>ストック置き場は何人で数えますか？</b><select id="stockZones">${Array.from({length:11},(_,i)=>`<option value="${i+1}" ${i+1===zones?'selected':''}>${zonesText(i+1)}</option>`).join('')}</select></label>
+  <p class="muted">ストック置き場は、棚とは別に在庫を置いている場所です。2人以上で同時に数えるときだけ、人数分に分けます。例えば2つに分けると、場所の一覧に「ストック」と「ストック 2」が並び、1人が1つずつ受け持ちます。</p>`;
+
 // ---------- S2 開始（管理者） ----------
 SCREENS.start = async (params) => {
   setChrome('棚卸しを始める');
@@ -1159,8 +1164,7 @@ SCREENS.start = async (params) => {
       <div class="card"><h2>数える棚</h2><button class="btn pri" data-act="selAll">全棚卸しを選択${none ? '（棚番なしを含む）' : ''}</button><div class="grid2" style="margin:8px 0"><button class="btn sec sm" data-act="selNamed">棚番ありのみ</button><button class="btn sec sm" data-act="selNone">解除</button></div>
       <div class="chips">${named.map(x => `<button type="button" class="chip ${params.sel[x.s] ? 'on' : ''}" data-act="selShelf" data-shelf="${esc(x.s)}"><b>${esc(x.s)}</b><small>${x.n}品</small></button>`).join('')}</div>
       ${none ? `<label class="toggle">棚番なし（${none.n}品）も含める<input type="checkbox" id="stNoShelf" ${params.noShelf ? 'checked' : ''}></label>` : ''}</div>
-      <div class="card"><label><b>ストックの区画数</b><select id="stockZones">${Array.from({length:11},(_,i)=>`<option value="${i+1}" ${i+1===(params.zones||1)?'selected':''}>${i+1}区画</option>`).join('')}</select></label>
-        <p class="muted">区画ごとに1人が担当します。現場で番号と範囲を決めてください。開始後は変更できません。</p></div>
+      <div class="card">${stockZonesHtml(params.zones || 1)}<p class="muted">迷ったら「分けない」のままで大丈夫です。始めたあとでも、「場所を選ぶ」の画面で変えられます。</p></div>
       ${items ? `<div class="${items===params.total?'okbox':'warnbox'}">${items===params.total?'全棚卸し・対象外なし':'部分棚卸し・対象外 '+num(params.total-items)+'品'}${none&&!params.noShelf?'（棚番なし '+num(none.n)+'品を除外）':''}</div>` : ''}
       <div class="card"><b>${selN.length + (params.noShelf ? 1 : 0)} か所・${num(items)} 品</b>を対象に始めます。</div>`;
     params.selectedCount = items;
@@ -1832,7 +1836,7 @@ const ACT = {
     const p = cur().params;
     const shelves = Object.keys(p.sel).filter(k => p.sel[k]);
     const name = ($('stName') ? $('stName').value : p.name || '').trim();
-    if (!(await confirmYes('棚卸しを始めますか？', `${name}\n対象 ${num(p.selectedCount)}品・対象外 ${num(p.total-p.selectedCount)}品\nストック ${p.zones||1}区画\n${shelves.join('・')}${p.noShelf ? '・棚番なし' : ''}`, '開始する'))) return;
+    if (!(await confirmYes('棚卸しを始めますか？', `${name}\n対象 ${num(p.selectedCount)}品・対象外 ${num(p.total-p.selectedCount)}品\nストック置き場 ${zonesText(p.zones||1)}\n${shelves.join('・')}${p.noShelf ? '・棚番なし' : ''}`, '開始する'))) return;
     let r; try { r = await rpc('st_start_session', { opId: p.opId, name, shelves, includeNoShelf: !!p.noShelf, stockZones:p.zones||1, full:p.total===p.selectedCount, expectedCount:p.selectedCount }); }
     catch (e) { return toast('通信できません。もう一度押してください（二重には始まりません）', 'error'); }
     if (!r.success) return ask('始められませんでした', errText(r.error) + (r.shelves ? '\n' + r.shelves.join('、') : ''), [{ key: 'ok', label: '閉じる', cls: 'dark' }]);
@@ -2099,7 +2103,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => { if (timersStarted) {flush(); scheduleSync(); checkStart();} });
 window.addEventListener('beforeunload', e => { if (myOps().length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
-<script src="employee.js?rev=79963215819e"></script>
+<script src="employee.js?rev=50d4b04b5c88"></script>
 <script src="practice.js?rev=f39f21e7dea7"></script>
 <script>startSingleTab();</script>
 </body>

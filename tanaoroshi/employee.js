@@ -9,6 +9,7 @@ const EMP = {
   tier: (place) => C.isStock(place) ? "" : (cur().params.tier || ""),
   draft: null,
   busy: false,
+  tierOpen: false,  // 自動更新で描き直しても、開いた「段で絞る」を閉じない
   draftKey: () => "tally:" + sid() + ":" + S.me.userId,
 };
 const recountStatus = { open: '再カウント待ち', counted: '管理者の確認待ち', adopted: '採用済み', dismissed: '確認済み（初回を維持）' };
@@ -219,7 +220,7 @@ function workControls(place) {
   const canResume = a && !a.submitted && a.userId === S.me.userId && !own;
   const status = a ? `${esc(a.name)}・${a.submitted ? "提出済み" : "作業中"}` : "担当者はまだ決まっていません";
   const release = own ? `<button class="btn sec sm" data-act="releasePlace" data-place="${esc(place)}">担当を外す</button>
-    <p class="muted">途中で離れるときに使います。数えた数量は残り、次の人が続きを担当できます。</p>` : "";
+    <p class="muted">ほかの人に続きを頼むときだけ押します。あとで自分が続けるなら、押さなくて大丈夫です。</p>` : "";
   const claim = canResume
     ? EMP.resumeUnavailable === sid()
       ? "<p>この画面では商品と計数済みの数量を確認できます。元の担当画面では入力を続けられます。端末の切替はサーバー更新後に再読み込みすると使えます。</p>"
@@ -227,13 +228,17 @@ function workControls(place) {
        <button class="btn pri" data-act="resumeOwnPlace" data-place="${esc(place)}" data-epoch="${esc(a.epoch)}">この端末で続きを数える</button>`
     : canClaim
     ? `<p>ここで担当を開始すると、商品を数えられます。</p>
-      <button class="btn pri" data-act="claimPlace" data-place="${esc(place)}">${a?.submitted ? "この場所の計数を再開する" : "この場所を担当する"}</button>`
-    : a && !a.submitted && !own ? "<p>この棚は他の担当者が計数中です。</p>" + forceReleaseControl(place, a) : "";
+      <button class="btn pri" data-act="claimPlace" data-place="${esc(place)}">${a?.submitted ? "この場所をもう一度数える" : "この場所を担当する"}</button>`
+    : a && !a.submitted && !own ? "<p>この棚は、ほかの人が数えています。</p>" + forceReleaseControl(place, a) : "";
   const tier = !C.isStock(place) && place !== "" && own ? shelfTierControls(place, ti) : "";
-  const count = `<section class="work-stage"><h3>2. 商品を数える</h3>
-    <p>${place === "" ? "各棚で既に数えた商品は再入力しません。" : S.session.requireHome && !C.isStock(place) ? "別置きがあってもこの棚を確認し、なければ0個を入力します。" : "「未計数」の商品を確認してください。"}「計数済み」は入力済みです。別に見つけた現物だけ追加してください。</p></section>`;
+  const how = C.isStock(place) ? "ここにある商品を、バーコードか検索で1品ずつ入れます。何もなければ、そのまま提出します。"
+    : place === "" ? "置き場所が登録されていない商品の一覧です。商品を押して数を入れます。ほかの棚で数えた商品は、もう入れなくて大丈夫です。"
+    : "下の一覧の商品を押すか、バーコードを読んで、この棚にある数を入れます。1つもない商品は 0 と入れます。";
+  const count = `<section class="work-stage"><h3>2. 商品を数える</h3><p>${how}</p>
+    <p><b>途中でほかの棚へ移っても大丈夫です。</b>数えた分は残り、戻れば続きから数えられます。</p>
+    <button class="btn sec sm" data-act="leavePlace">ほかの棚へ移る（続きはあとで）</button></section>`;
   return `<div class="card"><section class="work-stage"><h3>1. 担当を決める</h3><p>${status}</p>${own ? release : claim}</section>
-    ${own ? tier + count : ""}</div>`;
+    ${own ? count + tier : ""}</div>`;
 }
 // 担当者が不在で元の端末も使えないときだけ、管理者が未提出の担当を外す。
 function forceReleaseControl(place, a) {
@@ -249,9 +254,9 @@ function shelfTierControls(place, selected) {
   if (selected) tiers.add(selected);
   const buttons = ["", ...[...tiers].sort()].map(t =>
     `<button data-act="selectShelfTier" data-tier="${esc(t)}" aria-pressed="${t === selected}">${t === selected ? '<span aria-hidden="true">✓ </span>' : ""}${t ? esc(t) + "段" : "この棚を全表示"}</button>`).join("");
-  return `<section class="work-stage"><h3>表示する段</h3><div class="tier-options">${buttons}</div>
-    <p>${selected ? esc(selected) + "段の商品を表示。入力した数量もこの段に記録します。" : "全段の商品を表示。入力した数量は棚単位で記録します。"}</p>
-    <button class="tier-qr" data-act="scanLocation" data-place="${esc(place)}">棚札QRを読む</button></section>`;
+  return `<details class="work-stage tier-filter" ${selected || EMP.tierOpen ? "open" : ""}><summary>棚の段で絞る（ふだんは使いません）</summary><div class="tier-options">${buttons}</div>
+    <p>${selected ? esc(selected) + "段の商品だけを表示しています。入れた数もこの段の分として残ります。" : "いまは棚全体を表示しています。1段ずつ数えたいときだけ、段を選びます。"}</p>
+    <button class="tier-qr" data-act="scanLocation" data-place="${esc(place)}">棚札QRを読む</button></details>`;
 }
 const originalHome = SCREENS.home;
 SCREENS.home = () => {
@@ -356,20 +361,22 @@ SCREENS.places = () => {
   const recorded = new Set([...S.view.active.values()].map(e => e.place));
   for (const row of $("main").querySelectorAll('[data-act="openShelf"],[data-act="openStock"]')) {
     const place = row.dataset.shelf ?? STOCK;
-    if (EMP.assignment(place)) continue;
+    const a = EMP.assignment(place);
+    if (a?.submitted) continue;
     const badge = document.createElement("span");
     badge.className = "tag";
-    badge.textContent = recorded.has(place) ? "担当者なし・続きから" : "担当者なし";
+    badge.textContent = a ? (a.userId === S.me.userId ? "あなたが途中まで" : a.name + "さんが担当中") : recorded.has(place) ? "担当者なし・続きから" : "担当者なし";
     row.querySelector(".name").append(" ", badge);
   }
   $("main").insertAdjacentHTML(
     "afterbegin",
     `<div class="card"><b>担当・提出状況</b>${S.employee.assignments.map((a) => `<p>${esc(C.placeLabel(a.place))}：${esc(a.name)}・${a.submitted ? "提出済み" : "作業中"}</p>`).join("") || "<p>棚を開き、担当を開始してください。</p>"}</div>`,
   );
+  if (isAdmin()) $("main").insertAdjacentHTML("beforeend", '<button class="btn sec" data-act="goStockSplit">ストックを数える人数を変える</button>');
 };
 // バーコードで読めない商品。JANの空欄のほか、桁数・チェック数字が合わない番号も読取では一致しない。
 const unreadable = i => !C.eanCheckOk(i.jan);
-const itemTags = i => (unreadable(i) ? `<span class="tag warn">${i.jan ? "JAN読取不可" : "JANなし"}</span>` : "") +
+const itemTags = i => (unreadable(i) ? `<span class="tag warn">${i.jan ? "バーコードで読めません" : "バーコードなし"}</span>` : "") +
   (i.discontinued ? '<span class="tag">廃番</span>' : "") + (unmanaged(i) ? '<span class="tag">在庫管理しない</span>' : "");
 // 商品マスターで在庫管理「しない」の商品。見つけて記録した後は、棚番がないことで見分ける
 // （販売管理は「しない」にすると棚番が消える。棚番なしを対象から外した部分棚卸しでは見分けられない）。
@@ -378,6 +385,7 @@ function unmanaged(i, shelves = S.shelves) {
 }
 // 棚卸しの一覧にない商品と廃番の商品。数量にメモを添えられ、管理者の一覧に出る。
 const needsDecision = i => i.review !== "normal" || !i.inScope || i.discontinued;
+const ZERO_REST_MEMO = "棚の残りをまとめて0個";
 const entryMemos = e => (e.memo || "").split("\n").filter(m => m && m !== DISCONTINUE_REQUEST && m !== "連続スキャン");
 SCREENS.shelf = params => {
   const { shelf } = params;
@@ -399,9 +407,9 @@ SCREENS.shelf = params => {
   const own = EMP.owns(shelf);
   $("main").innerHTML =
     workControls(shelf) +
-    `<p class="shelf-progress"><b>${esc(C.shelfLabel(shelf))}の対象商品</b>　計数済み ${p.counted}／${p.total} 品</p>
-    <label class="toggle">この棚で未確認のみ（${uncounted.length}品）<input type="checkbox" id="onlyUnc" ${S.pref.onlyUncounted ? "checked" : ""}></label>
-    ${noJan.length ? `<label class="toggle">JANなし・読取不可のみ（${noJan.length}品）<input type="checkbox" id="onlyNoJan" ${onlyNoJan ? "checked" : ""}></label>` : ""}
+    `<p class="shelf-progress"><b>${esc(C.shelfLabel(shelf))}　全${p.total}品</b>　数えた商品 ${p.counted}品・まだ ${p.total - p.counted}品</p>
+    <label class="toggle">まだ数えていない商品だけを表示（${uncounted.length}品）<input type="checkbox" id="onlyUnc" ${S.pref.onlyUncounted ? "checked" : ""}></label>
+    ${noJan.length ? `<label class="toggle">バーコードで読めない商品だけを表示（${noJan.length}品）<input type="checkbox" id="onlyNoJan" ${onlyNoJan ? "checked" : ""}></label>` : ""}
     <div class="list" aria-label="${esc(tier ? tier + "段の商品" : "棚全体の商品")}">${
       visibleItems
         .map(
@@ -422,8 +430,10 @@ SCREENS.shelf = params => {
               )}</div></div><div class="side">${statusHtml(i, shelf)}</div></div>`,
         )
         .join("") ||
-      (S.pref.onlyUncounted || onlyNoJan ? '<div class="row">この表示範囲に未計数の商品はありません。</div>' : '<div class="row">この場所の商品はまだ一覧にありません。現物はバーコードか商品検索で登録できます。</div>')
-    }</div>`;
+      (S.pref.onlyUncounted || onlyNoJan ? '<div class="row">ここに表示する商品はもうありません。上のチェックを外すと、すべての商品が出ます。</div>' : '<div class="row">この場所の商品はまだ一覧にありません。現物はバーコードか商品検索で登録できます。</div>')
+    }</div>${own && canZeroRest(shelf) && restItems(shelf).length ? `<button class="btn sec" data-act="openZeroRest" data-place="${esc(shelf)}">残りの商品がこの棚にないとき（まとめて0個）</button>` : ""}`;
+  const tierBox = $("main").querySelector(".tier-filter");
+  if (tierBox) tierBox.ontoggle = () => { EMP.tierOpen = tierBox.open; };
   if ($("onlyUnc")) $("onlyUnc").onchange = e => {
     S.pref.onlyUncounted = e.target.checked;
     savePref();
@@ -432,10 +442,34 @@ SCREENS.shelf = params => {
   // 絞り込んだまま別の棚へ移って見落とさないよう、この画面を開いている間だけ有効にする。
   if ($("onlyNoJan")) $("onlyNoJan").onchange = e => { params.onlyNoJan = e.target.checked; render(); };
   setChrome(
-    `${C.shelfLabel(shelf)} · ${tier ? tier + "段" : "全表示"}`,
+    C.shelfLabel(shelf) + (tier ? ` · ${tier}段` : ""),
     own ? `<button class="btn dark" data-act="employeeScan" data-place="${esc(shelf)}">商品バーコードを読む</button><button class="btn sec" data-act="search" data-place="${esc(shelf)}">一覧にない商品を追加</button><button class="btn pri" data-act="submitPlace" data-place="${esc(shelf)}">棚を提出</button>` : "",
   );
 
+};
+// 提出の前に、まだこの棚で数えていない商品。
+const restItems = place => S.index.list.filter(i => i.inScope && i.review === "normal" && i.shelf === place && !C.checked(i, S.view, S.session.requireHome));
+// 棚番なしは探す範囲が会社全体なので、専用の手順（管理者の一括0）だけにする。
+const canZeroRest = place => !C.isStock(place) && place !== "";
+// 現物がない残りをまとめて0個にする。あった商品はチェックを外せば「まだ」のまま残る。
+SCREENS.zeroRest = params => {
+  const { place } = params, left = restItems(place);
+  params.keep ??= new Set();
+  const draw = () => {
+    const n = left.filter(i => !params.keep.has(i.code)).length;
+    setChrome(C.placeLabel(place) + "の残り", `<button class="btn sec" data-act="back">棚に戻る</button><button class="btn pri" data-act="doZeroRest" data-place="${esc(place)}" ${n ? "" : "disabled"}>${num(n)}品を0個にする</button>`);
+  };
+  $("main").innerHTML = `<div class="card"><h2>${esc(C.placeLabel(place))}に1つもない商品</h2>
+    <p>棚の奥・上・足元も見て、<b>本当に1つもない商品だけ</b>にチェックを残してください。棚にある商品はチェックを外し、あとで数を入れます。</p>
+    <p class="muted">0個にした商品も、あとから商品を押して数を直せます。</p></div>
+    <div class="list">${left.map(i => `<label class="toggle zero-rest"><span>${esc(i.name)}<br><small>${esc(i.code)}${i.tier ? "・" + esc(i.tier) + "段" : ""}</small></span><input type="checkbox" data-zero="${esc(i.code)}" ${params.keep.has(i.code) ? "" : "checked"}></label>`).join("") || '<div class="row">残っている商品はありません。</div>'}</div>`;
+  $("main").querySelectorAll("[data-zero]").forEach(box => { box.onchange = () => { params.keep[box.checked ? "delete" : "add"](box.dataset.zero); draw(); }; });
+  draw();
+};
+// 始めた後に、ストックを分ける数を変える（管理者）。
+SCREENS.stockSplit = () => {
+  setChrome("ストックの分け方", '<button class="btn sec" data-act="back">やめる</button><button class="btn pri" data-act="saveZones">この分け方にする</button>');
+  $("main").innerHTML = `<div class="card">${stockZonesHtml(S.session.stockZones || 1)}<p class="muted">いまは「${esc(zonesText(S.session.stockZones || 1))}」です。増やすのはいつでもできます。減らすのは、なくなる場所をまだ誰も数えていないときだけです。</p></div>`;
 };
 const originalStock = SCREENS.stock;
 SCREENS.stock = ({shelf:zone=STOCK}={}) => {
@@ -444,7 +478,7 @@ SCREENS.stock = ({shelf:zone=STOCK}={}) => {
   else $("main").innerHTML = "";
   $("main").insertAdjacentHTML("afterbegin",workControls(zone));
   setChrome(C.placeLabel(zone), own ?
-    `<button class="btn dark" data-act="employeeScan" data-place="${esc(zone)}">商品バーコードを読む</button><button class="btn sec" data-act="search" data-place="${esc(zone)}">検索して追加</button><button class="btn pri" data-act="submitPlace" data-place="${esc(zone)}">区画を提出</button>` : "");
+    `<button class="btn dark" data-act="employeeScan" data-place="${esc(zone)}">商品バーコードを読む</button><button class="btn sec" data-act="search" data-place="${esc(zone)}">検索して追加</button><button class="btn pri" data-act="submitPlace" data-place="${esc(zone)}">ストックを提出</button>` : "");
 };
 SCREENS.search = ({ place }) => {
   setChrome(
@@ -1569,6 +1603,39 @@ Object.assign(ACT, {
       tier: EMP.tier(d.place),
     }),
   unknownNoJan: (d) => openUnknown(cur().params.janRaw || "", d.place, "search"),
+  back: () => back(),
+  leavePlace: () => { S.stack = [{ name: "home" }, { name: "places" }]; render(); window.scrollTo(0, 0); },
+  openZeroRest: d => go("zeroRest", { place: d.place }),
+  doZeroRest: async (d, button) => {
+    const { keep } = cur().params, session = sid();
+    const targets = () => restItems(d.place).filter(i => !keep.has(i.code));
+    const n = targets().length;
+    if (button.disabled || !n || !requireClaim(d.place)) return;
+    if (!(await confirmYes(n + "品を0個にしますか？", C.placeLabel(d.place) + "の現物を見て、1つもなかった商品だけですか？", n + "品を0個にする", "danger"))) return;
+    if (sid() !== session || cur().name !== "zeroRest" || !requireClaim(d.place)) return;
+    button.disabled = true; button.textContent = "保存中…";
+    let saved = 0;
+    for (const i of targets()) {
+      if (recountFor(i.code, d.place, "")) continue;
+      if (!(await saveEntry({ code: i.code, place: d.place, tier: "", qty: 0, mode: "add", inputMethod: "list", memo: ZERO_REST_MEMO }))) break;
+      saved++;
+    }
+    if (cur().name === "zeroRest") back();
+    toast(saved + "品を0個にしました" + (restItems(d.place).length ? "。残りの商品に数を入れてください" : "。「棚を提出」を押すと、この棚は終わりです"));
+  },
+  goStockSplit: () => go("stockSplit"),
+  saveZones: async (_, button) => {
+    const n = Number($("stockZones").value);
+    if (n === (S.session.stockZones || 1)) return back();
+    button.disabled = true;
+    try {
+      if (!(await employeeAction("setZones", { stockZones: n }))) return;
+      await fetchState(false);
+      if (cur().name === "stockSplit") back();
+      toast("ストックは「" + zonesText(n) + "」に変えました");
+    } catch { toast("通信できません。電波の届く場所でもう一度押してください", "error"); }
+    finally { button.disabled = false; }
+  },
   releasePlace: async (d, button) => {
     if (button.disabled || !EMP.owns(d.place)) return;
     button.disabled = true;
@@ -1596,7 +1663,7 @@ Object.assign(ACT, {
       if (!result) { await fetchState(false); render(); return; }
       if (cur().name === "shelf" && cur().params.shelf === d.place || cur().name === "stock" && d.place === (cur().params.shelf ?? STOCK)) back();
       else render();
-      toast(C.placeLabel(d.place) + "の担当を外しました。未計数の商品はそのままです。");
+      toast(C.placeLabel(d.place) + "の担当を外しました。まだ数えていない商品はそのままです。");
       await fetchState(false);
     } catch {
       toast("担当状況を確認できません。通信が戻ったら棚一覧で担当者を確認してください。", "error");
@@ -1619,12 +1686,18 @@ Object.assign(ACT, {
     if (!EMP.owns(d.place) || EMP.assignment(d.place).epoch !== a.epoch)
       return toast("担当が変わりました。再確認してください。","error");
     if (!C.isStock(d.place)) {
-      const left = S.index.list.filter(i=>i.inScope && i.review==="normal" && i.shelf===d.place && !C.checked(i,S.view,S.session.requireHome));
+      const left = restItems(d.place);
       if (left.length) {
-        await ask("未確認が "+left.length+" 品あります",
-          left.slice(0,5).map(i=>i.code+" "+i.name).join("\n")+
-          (d.place ? "\n全段を表示し「この棚で未確認のみ」で確認してください。現物がなければ0個と入力します。" : "\n各棚の入力を確認し、既に別の場所で数えた商品は重ねて入力しないでください。"),
-          [{key:"ok",label:"棚に戻る",cls:"pri"}]);
+        const next = await ask("まだ数えていない商品が "+left.length+"品 あります",
+          left.slice(0,5).map(i=>i.code+" "+i.name).join("\n")+(left.length > 5 ? "\nほか "+(left.length-5)+"品" : "")+
+          "\n\n提出は、全部の商品に数を入れてからです。数えた分は残っているので、途中のままほかの棚へ移っても大丈夫です。"+
+          (d.place ? "" : "\nほかの棚で数えた商品は、もう一度入れないでください。"),
+          [{key:"ok",label:"続きを数える",cls:"pri"},
+           {key:"leave",label:"ほかの棚へ移る（続きはあとで）"},
+           ...(canZeroRest(d.place) ? [{key:"zero",label:"残りはこの棚にない（まとめて0個）"}] : [])]);
+        if (next === "leave") ACT.leavePlace();
+        else if (next === "zero") go("zeroRest", { place: d.place });
+        else document.querySelector(".shelf-progress")?.scrollIntoView();
         return;
       }
     }
@@ -1633,7 +1706,7 @@ Object.assign(ACT, {
         "現物の確認と提出",
         (!S.session.requireHome && d.place && !C.isStock(d.place) && S.index.list.some(i => i.inScope && i.shelf === d.place && C.isCounted(i,S.view) && !C.isCounted(i,S.view,d.place))
           ? "他の棚だけに記録がある対象品があります。この棚にもあれば戻って追加してください。 " : "") +
-          (C.isStock(d.place) ? C.placeLabel(d.place)+"の全範囲を確認しましたか？ 記録 "+[...S.view.active.values()].filter(e=>e.place===d.place).length+"件。空の区画でも現物を確認してください。" : "棚の奥・上・足元を確認しましたか？　途中で交代するときは「担当を外す」を使います。"),
+          (C.isStock(d.place) ? C.placeLabel(d.place)+"の全範囲を確認しましたか？ 記録 "+[...S.view.active.values()].filter(e=>e.place===d.place).length+"件。何もない場所でも、現物を見てから提出してください。" : "棚の奥・上・足元を確認しましたか？　途中で交代するときは「担当を外す」を使います。"),
         "確認して提出",
       ))
     )
@@ -1937,6 +2010,7 @@ ACT.resumeTally = async () => {
 const employeeStyle = document.createElement("style");
 employeeStyle.textContent =
   "select,#devScanCode{font:inherit;font-size:16px;min-height:48px;width:100%;padding:10px;border:1px solid var(--border);border-radius:10px;background:white;color:var(--text);margin:6px 0 12px}.shared-records{margin:8px 0}.hd{grid-template-columns:76px minmax(0,1fr) 72px}.hd-user{min-width:0;max-width:72px}.bottom .btn{padding:10px 8px;white-space:normal;line-height:1.4}";
+employeeStyle.textContent += ".zero-rest{padding:12px 14px;border-bottom:1px solid var(--border)}.zero-rest input{flex:none}.tier-filter summary{padding:12px 0;font-weight:700}";
 document.head.appendChild(employeeStyle);
 
 // 商品の検索中は入力欄を作り直さない。
