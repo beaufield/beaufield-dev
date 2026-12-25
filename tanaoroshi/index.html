@@ -302,7 +302,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.18.0';
+const APP_VERSION = 'v0.18.1';
 // 練習モード（?practice=1）。端末内の別の保存場所だけで動き、数量・担当・提出をサーバーへ送らない（practice.js）。
 const PRACTICE = new URLSearchParams(location.search).get('practice') === '1';
 if (PRACTICE) document.body.classList.add('practice');
@@ -652,6 +652,20 @@ async function loadWhoami() {
   S.teamReady = r.teamReady === true;
   S.productInfo = r.productInfo;
   return r.active;
+}
+// 開始・確定・中止などがサーバーで済んだ後の読み直し。読めなくても操作は済んでいるので、押し直しを求めない。
+async function reloadAfter(done) {
+  for (let i = 0; ; i++) {
+    try { await loadSession(await loadWhoami()); return true; }
+    catch (e) {
+      if (e instanceof AuthError) { showAuthProblem(); return false; }
+      if (i >= 1) break;
+      await new Promise(r => setTimeout(r, 2000));
+    }
+  }
+  await ask(done, 'サーバーでの処理は済んでいます。画面の読み込みだけが終わりませんでした。もう一度押す必要はありません。', [{ key: 'ok', label: '開き直す', cls: 'pri' }]);
+  location.reload();
+  return false;
 }
 // 実施中の棚卸しを読み込む（端末の写しがあれば先に表示）
 // offline=true: 通信せず、端末に残っている写しだけで開く（電波の無い場所で開き直したとき）
@@ -1822,7 +1836,7 @@ const ACT = {
     let r; try { r = await rpc('st_start_session', { opId: p.opId, name, shelves, includeNoShelf: !!p.noShelf, stockZones:p.zones||1, full:p.total===p.selectedCount, expectedCount:p.selectedCount }); }
     catch (e) { return toast('通信できません。もう一度押してください（二重には始まりません）', 'error'); }
     if (!r.success) return ask('始められませんでした', errText(r.error) + (r.shelves ? '\n' + r.shelves.join('、') : ''), [{ key: 'ok', label: '閉じる', cls: 'dark' }]);
-    const active = await loadWhoami(); await loadSession(active);
+    if (!(await reloadAfter('棚卸しは始まっています'))) return;
     S.stack = [{ name: 'home' }, { name: 'places' }]; toast('開始しました'); render();
   },
   selAdd: d => { const p = cur().params; p.sel[d.shelf] = !p.sel[d.shelf]; render(); },
@@ -1886,7 +1900,7 @@ const ACT = {
     }
     const closedId = sid();
     beep(true);
-    const active = await loadWhoami(); await loadSession(active);
+    if (!(await reloadAfter('棚卸しは確定しています'))) return;
     S.stack = [{ name: 'home' }, { name: 'report', params: { sessionId: closedId, tab: 'diff' } }];
     toast('確定しました。結果CSVを保存してください'); render();
   },
@@ -1896,7 +1910,8 @@ const ACT = {
     if (!a.value) return toast('理由を入れてください', 'error');
     let r; try { r = await rpc('st_cancel_session', { sessionId: sid(), reason: a.value }); } catch (e) { return toast('通信できません', 'error'); }
     if (!r.success) return toast(errText(r.error), 'error');
-    await loadSession(await loadWhoami()); S.stack = [{ name: 'home' }]; toast('中止しました'); render();
+    if (!(await reloadAfter('棚卸しは中止されています'))) return;
+    S.stack = [{ name: 'home' }]; toast('中止しました'); render();
   },
   openHist: d => go('report', { sessionId: d.id, tab: 'diff' }),
   reopenSession: async d => {
@@ -1905,7 +1920,8 @@ const ACT = {
     if (!a.value) return toast('理由を入れてください', 'error');
     let r; try { r = await rpc('st_reopen_session', { sessionId: d.id, reason: a.value }); } catch (e) { return toast('通信できません', 'error'); }
     if (!r.success) return toast(errText(r.error), 'error');
-    await loadSession(await loadWhoami()); S.stack = [{ name: 'home' }]; toast('実施中に戻しました'); render();
+    if (!(await reloadAfter('実施中に戻っています'))) return;
+    S.stack = [{ name: 'home' }]; toast('実施中に戻しました'); render();
   },
 };
 $('helpClose').onclick = () => $('help').classList.add('hidden');
