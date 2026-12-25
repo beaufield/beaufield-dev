@@ -402,7 +402,7 @@ td.wrapc .badge:first-child { margin-left: 0; }
 // GAS_URL は公開しても、ポータルのセッションが無ければ SESSION_INVALID しか返らない
 const GAS_URL     = 'https://script.google.com/macros/s/AKfycbzMlPPjN1klOBlqbFhKTzDbFtHd2WP1DSXpNzgvG3eJ9WQN2LwmsfsjJ9jWvaprtJ14/exec';
 const PORTAL_URL  = 'https://beaufield.github.io/beaufield-dev/';
-const APP_VERSION = '1.5.1';
+const APP_VERSION = '1.5.2';
 const ALL_REP = '__ALL__';   // 担当者別の「全社」行を選んだとき（全担当の得意先明細を出す）
 // ローカル確認用: localhost で ?mock=1 のときだけ data/mock.json（variant=xxx なら data/mock_xxx.json）を読む
 const IS_LOCAL = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
@@ -1342,7 +1342,7 @@ function renderCollect() {
   const S = collectSum(mine);
 
   const at = new Date(D.asOf);
-  $('meta').textContent = D.month + '月の集金 ／ ' + fmtDT(D.asOf) + ' 時点（毎日18時ごろのデータ）';
+  $('meta').textContent = D.month + '月の集金 ／ データ出力日時：' + fmtDT(D.asOf);
   const today = new Date();
   const old = Math.round((new Date(today.getFullYear(), today.getMonth(), today.getDate()) - new Date(at.getFullYear(), at.getMonth(), at.getDate())) / 86400000);
   if (old > 3) showMsg(old + '日前のデータです。その後の集金は反映されていません。', 'info'); else hideMsg();
