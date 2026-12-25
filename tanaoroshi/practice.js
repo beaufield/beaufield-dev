@@ -116,7 +116,7 @@ const Practice = (() => {
     if (db.entries[p.correctionId]) return reply();
     if (e.voided) return fail('COUNT_CHANGED');
     if (!owned(p, e.place)) return fail('PLACE_NOT_OWNED');
-    const memo = (e.memo || '').split('\n').filter(x => x && x !== DISCONTINUE_REQUEST).concat(p.requestDiscontinue ? DISCONTINUE_REQUEST : []).join('\n');
+    const memo = p.productMemo ?? (e.memo || '').split('\n').filter(x => x && x !== DISCONTINUE_REQUEST).concat(p.requestDiscontinue ? DISCONTINUE_REQUEST : []).join('\n');
     db.entries[p.correctionId] = { ...e, id: p.correctionId, qty: p.qty, memo, stateSeq: ++db.seq };
     touch(e, { voided: true, voidReason: 'undo', voidedBy: p.correctionId });
     for (const v of Object.values(db.entries)) if (v.voided && v.voidReason === 'replaced' && v.voidedBy === e.id) touch(v, { voidedBy: p.correctionId });

@@ -118,6 +118,13 @@
   .log-shelf summary { padding: 8px 0; cursor: pointer; }
   .log-shelf[open] summary { margin-bottom: 8px; }
   .qty-entry .request-check { display: flex; gap: 8px; align-items: center; font-size: 15px; }
+  .product-options summary { color:#145c59; font-weight:700; cursor:pointer; padding:5px 0; }
+  .product-options[open] { padding:0 8px 8px; background:white; border-radius:10px; }
+  .product-options .choices { display:grid; grid-template-columns:1fr 1fr; gap:4px; margin:6px 0; }
+  .product-options .choices label { display:flex; align-items:center; gap:4px; font-size:14px; min-height:44px; background:#f3f6f7; border-radius:8px; padding:4px; }
+  .product-options .choices label:has(:checked) { background:#d4f4e7; color:#075444; font-weight:bold; }
+  .product-options input[type=checkbox] { flex:none; margin:0; width:20px; height:20px; }
+  .product-options input[type=text] { width:100%; font-size:16px; margin:0; }
   .request-check input { width: 20px; height: 20px; }
   .qty-entry .memo-line { display: flex; gap: 8px; align-items: center; font-size: 14px; white-space: nowrap; }
   .qty-entry .memo-line input { flex: 1; min-width: 0; min-height: 40px; margin: 0; padding: 6px 10px; font-size: 16px; }
@@ -302,12 +309,12 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.19.0';
+const APP_VERSION = 'v0.20.0';
 // 練習モード（?practice=1）。端末内の別の保存場所だけで動き、数量・担当・提出をサーバーへ送らない（practice.js）。
 const PRACTICE = new URLSearchParams(location.search).get('practice') === '1';
 if (PRACTICE) document.body.classList.add('practice');
 const DISCONTINUE_REQUEST = '廃番変更依頼';
-const requestsDiscontinue = e => e.kind === 'item' && e.qty === 0 && (e.memo || '').split('\n').includes(DISCONTINUE_REQUEST);
+const requestsDiscontinue = e => e.kind === 'item' && (e.memo || '').split('\n').includes(DISCONTINUE_REQUEST);
 const C = window.StCore;
 const STOCK = C.STOCK;
 const SESSION_KEY = 'bf_session';
@@ -844,6 +851,7 @@ async function flush() {
         const r = first.type === 'correct'
           ? await rpc('st_employee', { action: 'correctEntry', sessionId: first.sessionId, entryId: first.entryId,
               correctionId: first.entry.id, qty: first.entry.qty, requestDiscontinue: requestsDiscontinue(first.entry),
+              ...(first.productEdit ? { productMemo: first.entry.memo } : {}),
               deviceId: first.deviceId, assignmentEpoch: first.assignmentEpoch })
           : await rpc('st_void_entry', { entryId: first.entryId, deviceId: first.deviceId, assignmentEpoch: first.assignmentEpoch });
         if (r.success) await removeOps([first]);
@@ -1210,7 +1218,7 @@ SCREENS.report = async (params) => {
   const live = r.session.status === 'counting' && sid() === r.session.sessionId;
   const sum = r.summary;
   let h = `<div class="card"><h2>${esc(r.session.name)}</h2><div class="muted">${esc(statusText(r.session.status))}・対象 ${num(sum.inScopeItems)} 品・未 ${num(sum.uncountedItems)} 品・完了 ${sum.shelvesDone}／${sum.shelves} 棚</div></div>
-    <button class="btn sec" data-act="discontinueList" data-id="${esc(r.session.sessionId)}">廃番変更依頼一覧</button>
+    <button class="btn sec" data-act="discontinueList" data-id="${esc(r.session.sessionId)}">商品情報の修正依頼一覧</button>
     <button class="btn sec" data-act="foundList" data-id="${esc(r.session.sessionId)}">廃番・管理外の発見品</button>
     <div class="tabs"><button class="${tab === 'progress' ? 'on' : ''}" data-act="repTab" data-tab="progress">進捗</button>
     <button class="${tab === 'diff' ? 'on' : ''}" data-act="repTab" data-tab="diff">差異</button>
@@ -2103,8 +2111,8 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => { if (timersStarted) {flush(); scheduleSync(); checkStart();} });
 window.addEventListener('beforeunload', e => { if (myOps().length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
-<script src="employee.js?rev=50d4b04b5c88"></script>
-<script src="practice.js?rev=f39f21e7dea7"></script>
+<script src="employee.js?rev=0b8c922e5619"></script>
+<script src="practice.js?rev=9216015c5030"></script>
 <script>startSingleTab();</script>
 </body>
 </html>

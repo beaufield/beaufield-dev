@@ -264,7 +264,7 @@ SCREENS.home = () => {
   if (S.session)
     $("main").insertAdjacentHTML(
       "afterbegin",
-      `<button class="btn sec" data-act="discontinueList" data-id="${esc(sid())}">廃番変更依頼一覧</button><button class="btn sec" data-act="employeeTasks">${isAdmin() ? "同期状況・発見品・担当・再カウント" : "再カウントの依頼を確認"}</button>`,
+      `<button class="btn sec" data-act="discontinueList" data-id="${esc(sid())}">商品情報の修正依頼一覧</button><button class="btn sec" data-act="employeeTasks">${isAdmin() ? "同期状況・発見品・担当・再カウント" : "再カウントの依頼を確認"}</button>`,
     );
 };
 // 実施中は端末の写し、過去の棚卸しは取得した記録を使う。画面を離れたとき・取得できないときは null。
@@ -283,26 +283,105 @@ async function sessionRecords(params, current) {
     return null;
   }
 }
-// 棚卸しごとの有効な0個記録から、依頼のある商品をコード別にまとめる。
-SCREENS.discontinue = async params => {
-  setChrome("廃番変更依頼一覧");
-  const records = await sessionRecords(params, () => cur().name === "discontinue" && cur().params === params);
-  if (!records) return;
-  const { index, view, users, session } = records;
-  const groups = new Map();
-  for (const e of view.active.values()) {
-    if (!requestsDiscontinue(e)) continue;
-    if (!groups.has(e.code)) groups.set(e.code, new Set());
-    groups.get(e.code).add(C.placeLabel(C.location(e.place,e.tier)) + "・" + (users[e.userId] || e.userId));
+// 従来の廃番依頼と互換。発見品メモと修正の補足を分ける。
+const PRODUCT_OPTIONS = [
+  [DISCONTINUE_REQUEST, "廃番にする"], ["商品名の修正依頼", "商品名が違う"],
+  ["JANコードの修正依頼", "JANコードが違う"], ["棚番の修正依頼", "棚番が違う"], ["その他の修正依頼", "その他"]
+];
+const NOTE_PREFIX = "修正メモ：";
+const memoLines = e => (e.memo || "").split("\n").filter(Boolean);
+const baseLines = e => memoLines(e).filter(m => !PRODUCT_OPTIONS.some(([tag])=>tag===m) && !m.startsWith(NOTE_PREFIX));
+const productNotes = lines => lines.filter(m=>m.startsWith(NOTE_PREFIX)).map(m=>m.slice(NOTE_PREFIX.length)).join("／");
+function requestFields() {
+  return `<details class="product-options" id="productOptions"><summary id="productSummary">商品情報の修正依頼（任意）</summary>
+    <div class="muted">複数選択可。チェックだけで依頼できます。</div><div class="choices">
+    ${PRODUCT_OPTIONS.map(([tag,label],i)=>`<label><input type="checkbox" id="${i?'productOption'+i:'requestDiscontinue'}" value="${tag}">${label}</label>`).join("")}
+    </div><input type="text" maxlength="100" id="productNote" autocomplete="off" placeholder="補足（任意）例：正しい棚は J"></details>`;
+}
+function bindRequests(entries=[], changed=()=>{}) {
+  const panel=$("productOptions"), boxes=[...panel.querySelectorAll("input[type=checkbox]")], note=$("productNote");
+  let touched=false;
+  function selected() {
+    const tags=boxes.filter(b=>b.checked).map(b=>b.value);
+    if (!tags.length && note.value.trim()) tags.push("その他の修正依頼");
+    return tags;
   }
-  const rows = [...groups.keys()].sort().map(code => {
-    const item = index.byCode.get(code);
-    return [code, item?.jan || "", item?.name || code, view.byCode.get(code)?.total ?? 0, item?.unit || "", [...groups.get(code)].join("／")];
-  });
-  $("main").innerHTML = `<div class="card"><h2>${esc(session.name)}</h2><p>廃番変更の依頼　<b>${rows.length} 品</b></p>${rows.length ? '<button class="btn sec" id="exportDiscontinue">依頼一覧をCSV出力</button>' : '<p>廃番変更の依頼はありません。</p>'}</div>` +
-    rows.map(([code, jan, name, total, unit, places]) => `<div class="card"><b>${esc(name)}</b><p>商品コード ${esc(code)}${jan ? "　JAN " + esc(jan) : ""}</p><p>全棚の実棚数　<b>${num(total)} ${esc(unit)}</b></p>${total > 0 ? "<p>現物の記録があります。廃番変更の前に、登録履歴と商品の取扱状況を確認してください。</p>" : ""}<div class="muted">依頼　${esc(places)}</div></div>`).join("");
-  if ($("exportDiscontinue")) $("exportDiscontinue").onclick = () => download(fileBase(session) + "_廃番変更依頼.csv",
-    C.toCsv([["商品コード","JAN","商品名","全棚の実棚数","単位","依頼した場所・担当"], ...rows]));
+  function summary() {
+    const labels=PRODUCT_OPTIONS.filter(([tag])=>selected().includes(tag)).map(x=>x[1]);
+    $("productSummary").textContent=labels.length ? "修正依頼："+labels.join("・") : "商品情報の修正依頼（任意）";
+  }
+  function load(list) {
+    if (touched) return;
+    const lines=[...new Set(list.flatMap(memoLines))];
+    boxes.forEach(b=>b.checked=lines.includes(b.value));
+    note.value=productNotes(lines);
+    summary();
+  }
+  panel.oninput=()=>{ touched=true; summary(); changed(); };
+  load(entries);
+  return {load, memo:base=>[...base, ...selected(), note.value.trim() && NOTE_PREFIX+note.value.trim()].filter(Boolean).join("\n")};
+}
+// 同一品でも別の棚や後から届いた依頼を一緒に完了扱いにしない。
+SCREENS.discontinue = async params => {
+  setChrome("商品情報の修正依頼一覧");
+  const renderId=params.renderId=(params.renderId||0)+1;
+  const current=()=>cur().name==="discontinue" && cur().params===params && params.renderId===renderId;
+  const records=await sessionRecords(params,current);
+  if (!records || !current()) return;
+  const {index,view,users,session}=records;
+  const rows=[];
+  for (const e of view.active.values()) {
+    if (e.kind!=="item") continue;
+    const lines=memoLines(e), tags=PRODUCT_OPTIONS.filter(([tag])=>lines.includes(tag));
+    if (!tags.length) continue;
+    const item=index.byCode.get(e.code);
+    rows.push({id:e.id,code:e.code,name:item?.name || e.code,jan:item?.jan || "",unit:item?.unit || "",total:view.byCode.get(e.code)?.total ?? 0,
+      place:C.placeLabel(C.location(e.place,e.tier)),user:users[e.userId] || e.userId,labels:tags.map(t=>t[1]).join("／"),
+      note:[...entryMemos(e),productNotes(lines)].filter(Boolean).join("／"),discontinued:requestsDiscontinue(e)});
+  }
+  rows.sort((a,b)=>a.code.localeCompare(b.code));
+  const host=$("main"), admin=isAdmin();
+  let done=null;
+  if (admin && rows.length) {
+    try {
+      const r=await rpc("st_employee",{action:"requestStatus",sessionId:params.sessionId});
+      if (r.success) done=r.done;
+    } catch {}
+    if (!current()) return;
+  }
+  const state=r=>!done ? "未取得" : done[r.id] ? "対応済み" : "未対応";
+  function draw() {
+    const shown=rows.filter(r=>(!params.onlyOpen || !done || !done[r.id]) && (!params.onlyOld || r.discontinued));
+    host.innerHTML=`<div class="card"><h2>${esc(session.name)}</h2><p>${new Set(rows.map(r=>r.code)).size}品・${rows.length}件
+      ${done ? '（未対応 '+rows.filter(r=>!done[r.id]).length+'件）':''}</p>
+      <p class="muted">販売管理の商品情報は別途修正してください。数量は全棚の合計です。同じ商品の数量は重複して足さないでください。</p>
+      ${admin && rows.length && !done ? '<p>対応状況を取得できませんでした。</p><button class="btn sec" data-act="retryRecords">再読込</button>':''}
+      ${done ? `<label class="toggle"><input type="checkbox" id="openOnly" ${params.onlyOpen?'checked':''}>未対応のみ</label>`:''}
+      <label class="toggle"><input type="checkbox" id="oldOnly" ${params.onlyOld?'checked':''}>廃番依頼のみ</label>
+      ${shown.length ? `<button class="btn sec" id="exportDiscontinue">表示中の依頼をCSV出力（${shown.length}件）</button>` : '<p>該当する依頼はありません。</p>'}</div>`+
+      shown.map(r=>`<div class="card"><b>${esc(r.name)}</b><div class="muted">${esc(r.code)}　${esc(r.jan)}</div><p><b>${esc(r.labels)}</b></p>
+        ${r.note?`<p>${esc(r.note)}</p>`:''}<p>全棚の実棚数　${num(r.total)} ${esc(r.unit)}</p>
+        ${r.discontinued && r.total>0?'<p>現物があります。廃番変更前に取扱状況を確認してください。</p>':''}
+        <div class="muted">${esc(r.place)}・${esc(r.user)}</div>
+        ${done?`<button class="btn sec" data-resolve="${esc(r.id)}">${done[r.id]?'✓ 対応済み（未対応に戻す）':'未対応 → 対応済みにする'}</button>`:''}</div>`).join("");
+    if (done) $("openOnly").onchange=e=>{params.onlyOpen=e.target.checked;draw();};
+    $("oldOnly").onchange=e=>{params.onlyOld=e.target.checked;draw();};
+    if (shown.length) $("exportDiscontinue").onclick=()=>{
+      const safe=v=>typeof v==="string" && /^\s*[=+@-]/.test(v) ? "'"+v : v;
+      download(fileBase(session)+"_商品情報の修正依頼.csv",C.toCsv([["商品コード","JAN","商品名","全棚の実棚数","単位","修正内容","備考","場所","担当",...(admin?["対応状況"]:[])],
+        ...shown.map(r=>[r.code,r.jan,r.name,r.total,r.unit,r.labels,r.note,r.place,r.user,...(admin?[state(r)]:[])].map(safe))]));
+    };
+    host.querySelectorAll("[data-resolve]").forEach(btn=>btn.onclick=async()=>{
+      const entryId=btn.dataset.resolve;
+      host.querySelectorAll("button,input").forEach(el=>el.disabled=true);
+      try {
+        const r=await rpc("st_employee",{action:"setRequestDone",sessionId:params.sessionId,entryId,done:!done[entryId]});
+        if (!r.success || !r.done) throw Error();
+        if (current()) {done=r.done;draw();}
+      } catch { if(current()) {draw();toast("保存を確認できません。再読込して確認してください","error");} }
+    });
+  }
+  draw();
 };
 // 廃番・在庫管理しないなど、棚卸しの一覧にない商品の現物。販売管理へ入力するかを管理者が1品ずつ決める。
 const FOUND_STATE = { pending: "確認待ち", accepted: "入力する", excluded: "入力しない", normal: "棚卸しの対象（結果に入っています）" };
@@ -386,7 +465,7 @@ function unmanaged(i, shelves = S.shelves) {
 // 棚卸しの一覧にない商品と廃番の商品。数量にメモを添えられ、管理者の一覧に出る。
 const needsDecision = i => i.review !== "normal" || !i.inScope || i.discontinued;
 const ZERO_REST_MEMO = "棚の残りをまとめて0個";
-const entryMemos = e => (e.memo || "").split("\n").filter(m => m && m !== DISCONTINUE_REQUEST && m !== "連続スキャン");
+const entryMemos = e => baseLines(e).filter(m => m !== "連続スキャン" && m !== ZERO_REST_MEMO);
 SCREENS.shelf = params => {
   const { shelf } = params;
   const tier = EMP.tier(shelf);
@@ -534,16 +613,18 @@ openQty = (item, place, method, janRaw) => {
     <div id="employeeHere"></div>
     <div class="q-val" id="employeeValue" aria-live="polite">数量</div><div class="keys">${[1,2,3,4,5,6,7,8,9,0].map(n => `<button data-ekey="${n}">${n}</button>`).join("")}<button data-ekey="back" aria-label="1桁消す">⌫</button><button data-ekey="clear">消去</button></div>
     ${needsDecision(item) ? '<label class="memo-line">メモ<input type="text" id="itemMemo" maxlength="100" placeholder="任意。例：箱つぶれ、期限切れ" autocomplete="off"></label>' : ""}
-    <label class="request-check hidden" id="requestLine"><input type="checkbox" id="requestDiscontinue">廃番変更を依頼する</label>
+    ${requestFields()}
     <p class="qty-preview" id="employeePreview"></p>
     <div class="qty-actions"><button class="btn sec" id="employeeCancel">やめる</button><button class="btn pri" id="employeeSave">数量を保存</button></div></section>`);
   const sheet = $("sheetBody").querySelector(".qty-entry");
   const isOpen = () => sheet.isConnected && !$("sheet").classList.contains("hidden");
+  const requests = bindRequests();
   const drawHere = () => {
     $("employeeHere").innerHTML = ids.length ? `<p class="qty-preview">この場所に ${num(here?.qty ?? 0)} ${esc(item.unit)} 登録済み</p><div class="modes"><button data-emode="replace">数え直して変更</button><button data-emode="add">見つけた分を追加</button></div>` : "";
     $("employeeHere").querySelectorAll("[data-emode]").forEach(b => {
       b.onclick = () => {
         st.mode = b.dataset.emode;
+        requests.load(st.mode === "replace" ? [...S.view.active.values()].filter(e=>ids.includes(e.id)) : []);
         // 数え直しは前の記録を置き換えるため、前のメモも引き継ぐ。書き始めた後は変えない。
         const memo = $("itemMemo");
         if (memo && memo.value === (st.memo || "")) {
@@ -574,12 +655,9 @@ openQty = (item, place, method, janRaw) => {
     $("employeeSave").textContent = st.saving ? "保存中…" : "数量を保存";
     if (st.saving) $("employeeSave").setAttribute("aria-busy","true");
     else $("employeeSave").removeAttribute("aria-busy");
-    $("sheetBody").querySelectorAll("[data-ekey],[data-emode],#employeeCancel,#qtyHistory,#requestDiscontinue,#itemMemo")
+    $("sheetBody").querySelectorAll("[data-ekey],[data-emode],#employeeCancel,#qtyHistory,.product-options input,#itemMemo")
       .forEach(control => { control.disabled = st.saving; });
     const q = Number(st.value);
-    const zero = st.value !== "" && q === 0;
-    $("requestLine").classList.toggle("hidden", !zero);
-    if (!zero) $("requestDiscontinue").checked = false;
     $("employeePreview").textContent = !st.mode
       ? "追加か数え直しかを選んでください。"
       : st.value === ""
@@ -632,6 +710,8 @@ openQty = (item, place, method, janRaw) => {
         return;
       // 数量の確認を開いている間に登録が変わった場合も、確認前の内容で保存しない。
       if (refresh()) { toast(changed, "error"); return; }
+      const productMemo=requests.memo([$("itemMemo")?.value.trim()]);
+      if (productMemo.length>200) return toast("メモと補足を合わせて短くしてください","error");
       const entryId = C.uuid();
       const user = S.me.userId;
       const ok = await saveEntry({
@@ -644,7 +724,7 @@ openQty = (item, place, method, janRaw) => {
         inputMethod: method,
         janRaw: janRaw || "",
         expectedIds: ids,
-        memo: [$("itemMemo")?.value.trim(), q === 0 && $("requestDiscontinue").checked && DISCONTINUE_REQUEST].filter(Boolean).join("\n"),
+        memo: productMemo,
       });
       if (ok) {
         const total = S.view.byKey.get(item.code + "|" + C.location(place,tier))?.qty ?? q;
@@ -1496,19 +1576,18 @@ Object.assign(ACT, {
     openSheet(`<form id="correctForm" class="qty-entry"><div class="q-name">${esc(item?.name || e.memo || e.janRaw || "未登録商品")}</div>
       <div>${esc(C.placeLabel(C.location(e.place,e.tier)))}　登録数量 ${num(e.qty)} ${esc(item?.unit || "")}</div>
       <label for="correctQty">修正後の数量</label><input id="correctQty" type="text" inputmode="numeric" pattern="[0-9]{1,5}" maxlength="5" required value="${e.qty}">
-      <label class="request-check hidden" id="correctRequestLine"><input type="checkbox" id="correctRequest" ${requestsDiscontinue(e) ? "checked" : ""}>廃番変更を依頼する</label>
+      ${e.kind==="item" ? requestFields() : ""}
       ${a.submitted ? "<p>修正するとこの棚は作業中に戻ります。確認後に再提出してください。</p>" : ""}
       <div class="qty-actions"><button type="button" class="btn sec" id="cancelCorrection">やめる</button><button class="btn pri" id="submitCorrection">修正を保存</button></div></form>`);
-    const field = $("correctQty"), flag = $("correctRequest"), save = $("submitCorrection");
+    const field = $("correctQty"), save = $("submitCorrection");
+    const requests=e.kind==="item" ? bindRequests([e],()=>update()) : null;
+    const editedMemo=()=>requests ? requests.memo(baseLines(e)) : e.memo;
     const update = () => {
       const valid = /^[0-9]{1,5}$/.test(field.value);
-      const eligible = e.kind === "item" && valid && Number(field.value) === 0;
-      $("correctRequestLine").classList.toggle("hidden", !eligible);
-      if (!eligible) flag.checked = false;
-      save.disabled = !valid || (Number(field.value) === e.qty && flag.checked === requestsDiscontinue(e));
+      save.disabled = !valid || (Number(field.value) === e.qty && editedMemo() === e.memo);
     };
     $("cancelCorrection").onclick = closeSheet;
-    field.oninput = flag.onchange = update;
+    field.oninput = update;
     update();
     field.focus(); field.select();
     let saving = false;
@@ -1516,12 +1595,11 @@ Object.assign(ACT, {
       ev.preventDefault();
       if (save.disabled || saving) return;
       if (!S.view.active.has(e.id)) return toast(errText("COUNT_CHANGED"), "error");
-      const memo = (e.memo || "").split("\n").filter(line => line !== DISCONTINUE_REQUEST).join("\n");
-      const entry = { ...e, id: C.uuid(), qty: Number(field.value), memo: flag.checked ? [memo,DISCONTINUE_REQUEST].filter(Boolean).join("\n") : memo };
+      const entry = { ...e, id: C.uuid(), qty: Number(field.value), memo: editedMemo() };
       if (entry.memo.length > 200) return toast("メモが長いため依頼を追加できません", "error");
       saving = true;
       save.disabled = true;
-      const ok = await addOp({ type: "correct", entryId: e.id, entry, sessionId: sid(), deviceId: S.deviceId, assignmentEpoch: a.epoch });
+      const ok = await addOp({ type: "correct", productEdit: !!requests, entryId: e.id, entry, sessionId: sid(), deviceId: S.deviceId, assignmentEpoch: a.epoch });
       if (ok) { closeSheet(); toast("修正を端末に保存しました"); }
       else { saving = false; update(); }
     };
