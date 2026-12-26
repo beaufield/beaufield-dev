@@ -176,6 +176,26 @@ function groupRows(code) {
   }
   return [...groups.values()];
 }
+// 取消を受け付けられないときの案内（取り消せるときは null）。条件はサーバーの st_void_entry に合わせる。
+// 送ってから断られると「送れなかった記録」になり、次の棚の提出まで止まる。送る前に確かめて、直し方を出す。
+function voidGuide(e) {
+  const a = EMP.assignment(e.place), place = C.placeLabel(e.place), title = "この記録は取り消せません";
+  if (!isAdmin() && !EMP.owns(e.place)) {
+    if (!a) return { fix: true, title, text: `${place}の担当を外しています。「修正する」を押すと、担当し直して数を直せます。まちがえて入れた商品なら 0 にします。直した後は、${place}を提出してください。` };
+    if (a.userId !== S.me.userId) return { title, text: (a.submitted
+      ? `${place}は${a.name}さんが提出しました。正しい数を${a.name}さんか管理者に伝えて、直してもらってください。`
+      : `${place}は、いま${a.name}さんの担当です。正しい数を${a.name}さんに伝えて、直してもらってください。`) + "棚の一覧で商品を押し、「数え直して変更」を選ぶと直せます。" };
+    if (a.deviceId !== S.deviceId) return { title, text: a.submitted
+      ? `${place}は、あなたの別の端末から提出しました。その端末で直すか、管理者に頼んでください。`
+      : `${place}は、あなたの別の端末で担当しています。${place}を開いて「この端末で続きを数える」を押してから、もう一度直してください。` };
+    return { fix: true, title: "提出した棚の記録は取り消せません", text: `${place}は提出済みです。「修正する」を押して正しい数に直し、もう一度提出してください。まちがえて入れた商品なら 0 にします。` };
+  }
+  // 未送信の記録には受信順の番号がまだない。届いている記録より後として比べる。
+  const order = x => x.seq ?? Infinity;
+  const newer = [...S.view.active.values()].some(x => x.kind === "item" && x.id !== e.id && x.code === e.code && x.place === e.place && (x.tier || "") === (e.tier || "") &&
+    (order(x) > order(e) || (order(x) === order(e) && x.clientAt > e.clientAt)));
+  return newer ? { fix: true, title, text: "この後に、同じ商品をもう一度入れています。「修正する」を押して、この記録の数を直してください。まちがえて入れた分なら 0 にします。" } : null;
+}
 function recountFor(code, place, tier) {
   return S.employee.recounts.find(
     (r) =>
@@ -581,6 +601,13 @@ SCREENS.search = ({ place }) => {
   };
 };
 
+// 今の場所とは別の棚に決まっている商品なら、その棚の名前を返す。ストックは何でも置く場所なので対象にしない。
+// 棚を移ったのに前の棚のまま入れると、本来の棚の人も数えて二重になる。別置きの分は数えてよいので、止めずに知らせるだけにする。
+const homeElsewhere = (item, place) =>
+  item?.inScope && item.shelf !== "" && item.shelf !== place && !C.isStock(place) && !(PRACTICE && place === "練習")
+    ? C.shelfLabel(item.shelf) : "";
+const homeAdvice = place => place === "" ? "まだ数えていない分だけ入れてください。" : `${C.placeLabel(place)}にある分だけ入れてください。`;
+
 // キー入力。置換対象を同じ場所・段だけに限定し、保存後の結果も表示する。
 openQty = (item, place, method, janRaw) => {
   // 入力中のシートを別の商品で置き換えない。押した商品と保存する商品を必ず一致させる。
@@ -606,7 +633,9 @@ openQty = (item, place, method, janRaw) => {
   const bookReference = isAdmin()
     ? `<p class="qty-book">マスター在庫（開始時）<strong>${item.book == null ? "未取得" : num(item.book) + " " + esc(item.unit)}</strong></p>`
     : "";
+  const home = homeElsewhere(item, place);
   openSheet(`<section class="qty-entry"><div class="q-name">${esc(item.name)}</div>
+    ${home ? `<p class="warnbox"><b>${esc(home)}の商品です（今は${esc(C.placeLabel(place))}に入力中）</b><br>${esc(homeAdvice(place))}${esc(home)}を数えているときは「やめる」を押し、${esc(home)}を開きます。</p>` : ""}
     ${bookReference}
     <div class="qty-meta"><span>${method === "scan" ? "読取済み · " : ""}${esc(item.code)} · ${esc(locationLabel)} · ${esc(item.unit)}</span><button id="qtyHistory">登録履歴</button></div>
     ${needsDecision(item) ? `<p class="qty-preview">${itemTags(item)} ${item.review === "accepted" ? "管理者が「入力する」と決めた商品です。" : item.review === "excluded" ? "管理者が「入力しない」と決めた商品です。また見つけた数を残すと、管理者がもう一度確認します。" : item.inScope ? "廃番の商品です。" : "棚卸しの一覧にない商品です。販売管理へ入力するかは管理者が決めます。"}</p>` : ""}
@@ -1043,8 +1072,10 @@ function renderScanner() {
   const d = EMP.draft;
   const last = S.index.byCode.get(d.ops.at(-1)?.code);
   const row = last && d.rows.find(x => x.code === last.code);
+  const home = homeElsewhere(last, d.place);
+  $("tallySummary").classList.toggle("warnbox", !!home);
   $("tallySummary").textContent = last
-    ? last.name + "　" + row.qty + "個 ／ 未保存 " + d.ops.length + "個"
+    ? last.name + "　" + row.qty + "個 ／ 未保存 " + d.ops.length + "個" + (home ? "\n" + home + "の商品です。" + homeAdvice(d.place) : "")
     : "未保存 0個";
   $("tallyNext").textContent = scan.userPaused ? "読取を再開" : "読取を止める";
   $("tallyNext").disabled = EMP.busy || scan.camera !== "ready";
@@ -1166,7 +1197,10 @@ $("tallyUndo").onclick = async () => {
 $("tallyList").onclick = async () => {
   if (EMP.busy || scan.inspecting) return;
   scan.inspecting = true;
-  await ask("未保存の商品", EMP.draft.rows.map(x => (S.index.byCode.get(x.code)?.name || x.code) + " × " + x.qty).join("\n"),
+  await ask("未保存の商品", EMP.draft.rows.map(x => {
+    const item = S.index.byCode.get(x.code), home = homeElsewhere(item, EMP.draft.place);
+    return (item?.name || x.code) + (home ? "（" + home + "の商品）" : "") + " × " + x.qty;
+  }).join("\n"),
     [{ key: "back", label: "読取画面へ戻る" }]);
   scan.inspecting = false;
   interruptFrames();
@@ -1426,40 +1460,40 @@ async function saveTally() {
 }
 
 // 管理者の確認と、独立した再カウントの作業画面。
+const recountCard = r => `<div class="card"><b>${esc(S.index.byCode.get(r.code)?.name || r.code)}</b><p>${esc(C.placeLabel(C.location(r.place, r.tier)))}・${esc(r.reason)}・${esc(recountStatus[r.state] || r.state)}</p>${r.state === "open" && r.assignee === S.me.userId ? `<button class="btn pri" data-act="saveRecount" data-id="${esc(r.id)}">現物を数えて入力</button>` : ""}${isAdmin() && ["open", "counted"].includes(r.state) ? `<p>担当：${esc(S.employee.users.find((u) => u.id === r.assignee)?.name || r.assignee)}／再カウント ${r.qty == null ? "未入力" : num(r.qty)}</p>${r.state === "counted" ? `<button class="btn pri" data-act="adoptRecount" data-id="${esc(r.id)}">この場所の数量として採用</button>` : ""}<button class="btn sec" data-act="dismissRecount" data-id="${esc(r.id)}">初回を維持して確認を終える</button>` : ""}</div>`;
 SCREENS.employeeTasks = () => {
   setChrome(isAdmin() ? "発見品・担当・再カウント" : "再カウント");
-  let h =
-    '<button class="btn sec" data-act="refreshEmployeeTasks">最新情報を更新</button>';
-  if (isAdmin()) {
-    h += `<div class="card"><h2>廃番・管理外の発見品</h2><p>確認待ち　<b>${S.employee.reviews.length} 品</b></p><button class="btn sec" data-act="foundList" data-id="${esc(sid())}">一覧を開いて、入力するか決める</button></div>`;
-    h += `<div class="card"><h2>不明品</h2>${
-      [...S.view.active.values()]
-        .filter((e) => e.kind === "unknown")
-        .map(
-          (e) =>
-            `<p>${esc(e.janRaw || "JANなし")} ${esc(e.memo)}・${esc(C.placeLabel(C.location(e.place, e.tier)))}・${esc(S.users[e.userId] || e.userId)} ${num(e.qty)}個<button class="btn sec sm" data-act="resolveUnknown" data-id="${esc(e.id)}">商品へ紐付け／除外</button></p>`,
-        )
-        .join("") || "<p>ありません。</p>"
-    }</div>`;
-    h += `<div class="card"><h2>重複・遅延記録の確認</h2>${S.employee.conflicts.map((c) => `<p>${esc(c.userId)}・${esc(c.payload.code || c.payload.memo || c.payload.janRaw)}・${esc(C.placeLabel(C.location(c.payload.place, c.payload.tier)))}・${num(c.payload.qty)} ${esc(errText(c.reason))}<button class="btn sec sm" data-act="resolveConflict" data-id="${esc(c.entryId)}">照合して処理済みにする</button></p>`).join("") || "<p>ありません。</p>"}</div>`;
-    const codes = [
-      ...new Set(
-        [...S.view.active.values()]
-          .filter((e) => e.kind === "item")
-          .map((e) => e.code),
-      ),
-    ];
-    h += `<div class="card"><h2>別置き・再確認</h2><p class="muted">別置き分は残して合算します。商品を動かすのは棚卸確定後です。</p>${codes
-      .map((code) => {
-        const i = S.index.byCode.get(code);
-        return i
-          ? `<details><summary>${esc(i.name)}（${groupRows(code).length}件の担当・場所）</summary>${sharedHtml(i, "", "", true)}</details>`
-          : "";
-      })
-      .join("")}</div>`;
+  // 次に自分が動く分を先に出す。社員は頼まれて数える分、管理者は結果が届いて採用を決める分。
+  const rank = r => (isAdmin() ? ["counted", "open"] : ["open", "counted"]).indexOf(r.state) + 1 || 3;
+  const recounts = [...S.employee.recounts].sort((x, y) => rank(x) - rank(y));
+  const recountBox = (title, rows, note = "") => `<div class="card"><h2>${title}</h2>${note}${rows.map(recountCard).join("") || "<p>依頼はありません。</p>"}</div>`;
+  const refresh = '<button class="btn sec" data-act="refreshEmployeeTasks">最新情報を更新</button>';
+  if (!isAdmin()) {
+    $("main").innerHTML = refresh + recountBox("再カウント", recounts);
+    return;
   }
-  h += `<div class="card"><h2>再カウント</h2>${S.employee.recounts.map((r) => `<div class="card"><b>${esc(S.index.byCode.get(r.code)?.name || r.code)}</b><p>${esc(C.placeLabel(C.location(r.place, r.tier)))}・${esc(r.reason)}・${esc(recountStatus[r.state] || r.state)}</p>${r.state === "open" && r.assignee === S.me.userId ? `<button class="btn pri" data-act="saveRecount" data-id="${esc(r.id)}">現物を数えて入力</button>` : ""}${isAdmin() && ["open", "counted"].includes(r.state) ? `<p>担当：${esc(S.employee.users.find((u) => u.id === r.assignee)?.name || r.assignee)}／再カウント ${r.qty == null ? "未入力" : num(r.qty)}</p>${r.state === "counted" ? `<button class="btn pri" data-act="adoptRecount" data-id="${esc(r.id)}">この場所の数量として採用</button>` : ""}<button class="btn sec" data-act="dismissRecount" data-id="${esc(r.id)}">初回を維持して確認を終える</button>` : ""}</div>`).join("") || "<p>依頼はありません。</p>"}</div>`;
-  $("main").innerHTML = teamPanel() + reopenedPanel() + noShelfPanel() + h;
+  const active = recounts.filter(r => rank(r) < 3), counted = active.filter(r => r.state === "counted").length;
+  let h = `<div class="card"><h2>廃番・管理外の発見品</h2><p>確認待ち　<b>${S.employee.reviews.length} 品</b></p><button class="btn sec" data-act="foundList" data-id="${esc(sid())}">一覧を開いて、入力するか決める</button></div>`;
+  h += `<div class="card"><h2>不明品</h2>${
+    [...S.view.active.values()]
+      .filter((e) => e.kind === "unknown")
+      .map(
+        (e) =>
+          `<p>${esc(e.janRaw || "JANなし")} ${esc(e.memo)}・${esc(C.placeLabel(C.location(e.place, e.tier)))}・${esc(S.users[e.userId] || e.userId)} ${num(e.qty)}個<button class="btn sec sm" data-act="resolveUnknown" data-id="${esc(e.id)}">商品へ紐付け／除外</button></p>`,
+      )
+      .join("") || "<p>ありません。</p>"
+  }</div>`;
+  h += `<div class="card"><h2>重複・遅延記録の確認</h2>${S.employee.conflicts.map((c) => `<p>${esc(c.userId)}・${esc(c.payload.code || c.payload.memo || c.payload.janRaw)}・${esc(C.placeLabel(C.location(c.payload.place, c.payload.tier)))}・${num(c.payload.qty)} ${esc(errText(c.reason))}<button class="btn sec sm" data-act="resolveConflict" data-id="${esc(c.entryId)}">照合して処理済みにする</button></p>`).join("") || "<p>ありません。</p>"}</div>`;
+  // 決まった棚と違う棚で見つかった商品だけを並べる。計数済みの全商品を並べると、確認したい商品が埋もれる。
+  const strayCodes = new Set([...S.view.active.values()]
+    .filter(e => e.kind === "item" && e.qty > 0 && homeElsewhere(S.index.byCode.get(e.code), e.place)).map(e => e.code));
+  const stray = S.index.list.filter(i => strayCodes.has(i.code));
+  h += `<div class="card"><h2>別置き・再確認　${num(stray.length)}品</h2><p class="muted">決まった棚と違う棚で見つかった商品です。その分も合計に入っています。動かすのは、棚卸しを確定した後です。ほかの商品の再カウントは、「進捗・差異」で商品を押して依頼します。</p>${
+    stray.map(i => `<details><summary>${esc(i.name)}（${esc(C.shelfLabel(i.shelf))}の商品・記録 ${groupRows(i.code).length}件）</summary>${sharedHtml(i, "", "", true)}</details>`).join("") || "<p>ありません。</p>"}</div>`;
+  if (active.length < recounts.length || !recounts.length) h += recountBox(recounts.length ? "再カウント（確認済み）" : "再カウント", recounts.slice(active.length));
+  $("main").innerHTML = refresh + reopenedPanel() +
+    (active.length ? recountBox("再カウント", active, `<p>結果の確認待ち　<b>${num(counted)}件</b>　数え直し中 ${num(active.length - counted)}件</p>`) : "") +
+    teamPanel() + noShelfPanel() + h;
 };
 // 再カウントの採用・不明品の紐付けだけで未提出に戻った場所。本人がいなくても管理者が提出へ戻せる。
 const reopenedPlaces = () => S.employee.assignments.filter(a => a.reopened && !a.submitted);
@@ -1563,6 +1597,18 @@ Object.assign(ACT, {
     }
   },
   retryRecords: render,
+  undo: async d => {
+    const e = S.view.active.get(d.id);
+    if (!e || S.session?.status !== "counting") return render();
+    const guide = voidGuide(e);
+    if (guide) {
+      const next = await ask(guide.title, guide.text, guide.fix
+        ? [{ key: "fix", label: "修正する", cls: "pri" }, { key: "back", label: "やめる" }] : [{ key: "back", label: "閉じる" }]);
+      return next === "fix" ? ACT.editMyEntry(d) : undefined;
+    }
+    if (await voidEntry(d.id)) toast("取り消しました");
+    render();
+  },
   editMyEntry: async d => {
     const e = S.view.active.get(d.id);
     if (!e || e.userId !== S.me.userId || S.session?.status !== "counting") return toast("この記録は修正できません", "error");

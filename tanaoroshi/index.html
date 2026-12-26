@@ -139,6 +139,7 @@
   .qty-entry .modes button { min-height: 38px; }
   .qty-entry .q-val { min-height: 0; padding: 2px; font-size: 32px; }
   .qty-entry .qty-preview { font-size: 14px; line-height: 1.3; }
+  .qty-entry .warnbox { padding: 6px 10px; font-size: 14px; line-height: 1.35; }
   .qty-actions .btn { min-height: 42px; width: auto; flex: 1; padding: 6px; }
   .qty-actions .pri { flex: 2; }
   .qty-entry .pri:disabled { opacity: .48; }
@@ -167,7 +168,7 @@
   .scan-status[data-state="pause"], .scan-status[data-state="error"] { border-color: #ae721f; }
   .scan-status strong, .scan-status span { display: block; }
   .scan-status span, .tally-summary { font-size: 14px; }
-  .tally-summary { margin: 9px 0 5px; }
+  .tally-summary { margin: 9px 0 5px; white-space: pre-line; }
   .scan-modes, .tally-actions, .tally-options, .scan-tools { display: flex; gap: 8px; }
   .scan-modes { flex: none; padding: 0 12px 8px; }
   .scan-modes button { flex: 1; min-height: 44px; padding: 6px; border-radius: 9px; border: 1px solid #717d75; color: #fff; background: transparent; font: inherit; font-size: 14px; font-weight: 700; }
@@ -309,7 +310,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.20.0';
+const APP_VERSION = 'v0.20.1';
 // 練習モード（?practice=1）。端末内の別の保存場所だけで動き、数量・担当・提出をサーバーへ送らない（practice.js）。
 const PRACTICE = new URLSearchParams(location.search).get('practice') === '1';
 if (PRACTICE) document.body.classList.add('practice');
@@ -1806,7 +1807,6 @@ const ACT = {
   },
   scan: d => scan.open(d.place),
   search: d => go('search', { place: d.place }),
-  undo: async d => { await voidEntry(d.id); toast('取り消しました'); render(); },
   saveMemo: () => { const t = $('memoText').value.trim(); if (!t) return; metric('memo', null, { text: t.slice(0, 1000) }); sendMetrics(); $('memoText').value = ''; toast('メモを残しました'); },
   completeShelf: async d => {
     const p = shelfStats(d.shelf);
@@ -2111,7 +2111,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => { if (timersStarted) {flush(); scheduleSync(); checkStart();} });
 window.addEventListener('beforeunload', e => { if (myOps().length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
-<script src="employee.js?rev=0b8c922e5619"></script>
+<script src="employee.js?rev=79917f4fbd04"></script>
 <script src="practice.js?rev=9216015c5030"></script>
 <script>startSingleTab();</script>
 </body>
