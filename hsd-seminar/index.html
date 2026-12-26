@@ -17,6 +17,7 @@ button{font:inherit;cursor:pointer}.go{width:100%;height:56px;margin-top:18px;bo
 .e{color:#b00d18;background:#fff0f0;border-radius:8px;padding:10px 12px;margin-top:14px;font-size:15px;font-weight:700}.n{background:#fff8e1;border-radius:8px;padding:8px 12px;margin-top:8px;font-size:14px}.n button{border:0;background:none;color:#0b57d0;text-decoration:underline;font-weight:700;padding:4px 0;min-height:36px}
 .w{background:#f5f3f2;border-radius:8px;padding:12px;margin:12px 0;font-weight:700;font-size:17px;overflow-wrap:anywhere}.p{font-size:12.5px;color:var(--g);margin-top:14px}
 .ld{text-align:center;padding:34px 0}.ld i{display:block;width:34px;height:34px;margin:0 auto 12px;border:4px solid #ddd;border-top-color:var(--r);border-radius:50%;animation:r 1s linear infinite}@keyframes r{to{transform:rotate(1turn)}}@media(prefers-reduced-motion:reduce){.ld i{animation-duration:4s}}
+.fx{background:#f5f3f2;border-radius:8px;padding:10px 14px;margin-top:12px;overflow-wrap:anywhere}.fx small{display:block;font-size:13px;color:var(--g)}.fx b{font-size:18px}
 .hp{position:absolute;left:-9999px}footer{max-width:480px;margin:auto;padding:0 16px 32px;font-size:13px;color:var(--g)}footer a{color:inherit}
 </style></head><body>
 <header><div class="i"><h1>H.S.D ハードワックス オンラインセミナー</h1><div class="d">1/26<small>（火）</small>19:10<small>〜19:30</small></div><div class="t"><b>たった20分</b><span>参加費無料</span><span>Zoomで開催</span></div></div></header>
@@ -24,8 +25,11 @@ button{font:inherit;cursor:pointer}.go{width:100%;height:56px;margin-top:18px;bo
 <section class="c ld" id="loading" role="status"><i></i><span id="loadingText">申込フォームを開いています…</span></section>
 <form class="c" id="form" novalidate hidden>
  <h2 id="title"></h2><p class="s" id="lead"></p>
+ <div class="fx" id="fixSalon" hidden><small>サロン名</small><b></b></div>
  <label class="f" for="salon">サロン名<input type="text" id="salon" autocomplete="organization" maxlength="80"></label>
+ <div class="fx" id="fixName" hidden><small>お名前</small><b></b></div>
  <label class="f" for="name">お名前<input type="text" id="name" autocomplete="name" maxlength="50"></label>
+ <p class="p" id="fixNote" hidden>登録内容が違うときは、公式LINEの「登録内容の編集」から直してください。</p>
  <div id="webOnly" hidden>
   <label class="f" for="email">メールアドレス<input type="email" id="email" autocomplete="email" autocapitalize="off" spellcheck="false" maxlength="200"></label><div class="h">Zoomの参加先をお送りします</div>
   <div class="n" id="typo" hidden></div>
@@ -63,7 +67,9 @@ async function call(q,readyMs){
  throw Error('NETWORK')}
 function show(id){for(const x of['loading','form','done'])$(x).hidden=x!==id;window.scrollTo(0,0)}
 function err(m,id){const e=$('error');e.hidden=!m;e.textContent=m||'';for(const x of['salon','name','email','phone'])$(x).classList.toggle('ng',x===id);if(id)$(id).focus()}
-function openForm(m,d){mode=m;const full=d&&d.salon_name&&d.staff_name;$('salon').value=(d&&d.salon_name)||$('salon').value;$('name').value=(d&&d.staff_name)||$('name').value;
+// 公式LINEに登録がある項目は表示だけにして、変えられないようにする（受付側でも必ず登録内容を使う）
+function field(id,fix,v){const lock=mode==='line'&&!!v;if(v)$(id).value=v;$(id).parentNode.hidden=lock;$(fix).hidden=!lock;$(fix).querySelector('b').textContent=lock?v:'';return lock}
+function openForm(m,d){mode=m;const a=field('salon','fixSalon',d&&d.salon_name),b=field('name','fixName',d&&d.staff_name),full=a&&b;$('fixNote').hidden=!(a||b);
  $('webOnly').hidden=m!=='web';$('title').textContent=full?'この内容で申し込みます':'参加申込';
  $('lead').textContent=full?'公式LINEのご登録内容です。よろしければ「申し込む」を押してください。':m==='line'?'サロン名とお名前を入力してください。受付の返事はLINEに届きます。':'受付の返事はメールでお送りします。すべて入力してください。';show('form')}
 function finish(o){$('doneTitle').textContent=o.title;$('who').textContent=o.who||'';$('who').hidden=!o.who;$('doneText').textContent=o.text;$('close').hidden=!(mode==='line'&&window.liff&&liff.isInClient());$('cancel').hidden=!o.cancel;$('confirm').hidden=true;$('doneError').hidden=true;show('done');$('done').focus({preventScroll:true})}
