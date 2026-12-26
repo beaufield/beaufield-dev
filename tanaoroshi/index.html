@@ -170,10 +170,16 @@
   .scan-status span, .tally-summary { font-size: 14px; }
   .tally-summary { margin: 9px 0 5px; white-space: pre-line; }
   .scan-modes, .tally-actions, .tally-options, .scan-tools { display: flex; gap: 8px; }
-  .scan-modes { flex: none; padding: 0 12px 8px; }
-  .scan-modes button { flex: 1; min-height: 44px; padding: 6px; border-radius: 9px; border: 1px solid #717d75; color: #fff; background: transparent; font: inherit; font-size: 14px; font-weight: 700; }
-  .scan-modes button[aria-pressed="true"] { background: #e0f1e6; color: #173d29; }
-  .scan-modes button:disabled { opacity: .52; }
+  /* 数え方は上段の2択。間隔テストは小さく見せても、押せる高さは確保する。 */
+  #scanModes { flex: none; padding: 0 12px; }
+  :where(#scanModes) button { display: flex; align-items: center; justify-content: center; gap: 5px; border-radius: 9px; background: transparent; }
+  #scanModes button:disabled { opacity: .52; }
+  .scan-modes button { flex: 1; min-width: 0; min-height: 54px; padding: 6px 3px; border: 1px solid #89978e; color: #fff; font-size: clamp(15px, 4.4vw, 18px); font-weight: 700; }
+  .scan-modes button[aria-pressed="true"] { background-color: #e0f1e6; color: #173d29; border-color: #e0f1e6; }
+  #scanModes button[aria-pressed="true"]::before { content: ""; flex: none; width: .65em; height: .32em; border: solid currentColor; border-width: 0 0 3px 3px; transform: translateY(-.1em) rotate(-45deg); }
+  #scanTrialMode { margin-left: auto; min-height: 44px; padding: 4px 6px; border: 0; color: #c4d3ca; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
+  #scanTrialMode[aria-pressed="true"] { color: #ffe08a; font-weight: 700; text-decoration: none; }
+  #scanTrialMode[aria-pressed="true"] svg { display: none; }
   .scan-action { flex: 1; min-width: 0; min-height: 44px; padding: 6px 8px; border: 1px solid #9ba9a0; border-radius: 9px; background: #fff; color: #17241e; font: inherit; font-weight: 700; }
   .scan-action.save { background: #20583d; color: #fff; border-color: #20583d; }
   .scan-action:disabled { opacity: .48; }
@@ -268,10 +274,15 @@
 <div id="modal" class="modal hidden"><div class="modal-box" id="modalBox"></div></div>
 <div id="scanner" class="scanner hidden">
   <div class="scan-top"><span id="scanLabel">読み取り中</span><button type="button" id="scanSound">読取音を確認</button><button type="button" id="scanClose">閉じる</button></div>
-  <div class="scan-modes" id="scanModes" aria-label="数え方">
-    <button type="button" id="scanKeyMode" aria-pressed="true">読んで数量入力</button>
-    <button type="button" id="scanTallyMode" aria-pressed="false">1個ずつ自動加算</button>
-    <button type="button" id="scanTrialMode" aria-pressed="false">間隔テスト</button>
+  <div id="scanModes">
+    <div class="scan-modes" role="group" aria-label="数え方">
+      <button type="button" id="scanKeyMode" aria-pressed="true">読んで数量入力</button>
+      <button type="button" id="scanTallyMode" aria-pressed="false">1個ずつ自動加算</button>
+    </div>
+    <button type="button" id="scanTrialMode" aria-pressed="false" aria-controls="trialControls">
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="14" r="8"/><path d="M10 2h4m-2 0v4m6 2 2-2m-8 8 3-4"/></svg>
+      自動加算の間隔テスト
+    </button>
   </div>
   <div id="scanBox"></div>
   <div class="scan-panel">
@@ -310,7 +321,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.20.1';
+const APP_VERSION = 'v0.20.2';
 // 練習モード（?practice=1）。端末内の別の保存場所だけで動き、数量・担当・提出をサーバーへ送らない（practice.js）。
 const PRACTICE = new URLSearchParams(location.search).get('practice') === '1';
 if (PRACTICE) document.body.classList.add('practice');
