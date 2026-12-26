@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>セミナー申込一覧（社員用）</title>
+<style>
+:root{--main:#187a99;--dark:#0f5f79;--tint:#e4f3f8;--text:#263238;--sub:#5a6872;--line:#dbe3e8;--bg:#f5f8fa;--warn:#8a4b00;--warnbg:#fff4e0}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 "Hiragino Kaku Gothic ProN","Yu Gothic",Meiryo,sans-serif}
+button,input,select{font:inherit;color:inherit}button{cursor:pointer}
+:focus-visible{outline:3px solid #ffb300;outline-offset:2px}
+header{background:var(--dark);color:#fff;padding:12px 16px}
+.in{max-width:1180px;margin:auto}
+header .in{display:flex;justify-content:space-between;align-items:center;gap:12px}
+h1{font-size:17px;margin:0}header a{color:#fff;font-size:13px;white-space:nowrap}
+main{padding:16px 16px 48px}
+.top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:12px}
+h2{font-size:18px;margin:0;line-height:1.4;text-wrap:balance;word-break:auto-phrase}.date{color:var(--sub);font-size:14px}
+.total{font-size:14px}.total b{font-size:30px;line-height:1;margin:0 3px 0 8px}
+.btn{border:1px solid var(--main);background:#fff;color:var(--dark);border-radius:8px;padding:9px 16px;font-weight:700}
+.btn:active,.rep:active{background:var(--tint)}.btn:disabled{opacity:.6;cursor:default}
+.main{background:var(--main);color:#fff;text-decoration:none;display:inline-block}
+.upd{display:flex;align-items:center;gap:10px;margin:12px 0 18px;font-size:13px;color:var(--sub);flex-wrap:wrap}
+.lb{font-weight:700;font-size:14px;margin:0 0 6px}
+.reps{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:8px;margin-bottom:18px}
+.rep{border:1px solid var(--line);background:#fff;border-radius:8px;padding:8px 12px;text-align:left;display:flex;justify-content:space-between;align-items:baseline;gap:6px;min-height:46px}
+.rep b{font-size:20px;white-space:nowrap}.rep small{font-size:12px;font-weight:400}.rep.zero{color:var(--sub)}
+.rep[aria-pressed=true]{background:var(--main);border-color:var(--main);color:#fff}.rep[aria-pressed=true] span::before{content:"✓ "}
+.find{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;margin-bottom:10px}
+.find input[type=search]{flex:1 1 220px;max-width:360px;padding:9px 12px;border:1px solid #9fb0ba;border-radius:8px;background:#fff;font-size:16px}
+.find label{display:flex;gap:6px;align-items:center}.find input[type=checkbox]{width:18px;height:18px}
+.shown{font-size:14px;margin:0 0 8px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.link{border:0;background:none;color:var(--dark);text-decoration:underline;padding:4px 0;font-weight:700}
+table{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line)}
+th{background:var(--tint);font-size:13px;text-align:left;padding:9px 10px;white-space:nowrap}
+td{padding:10px;border-top:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
+td.no,td.at,td.rep_,td.via{white-space:nowrap}td.salon{font-weight:700}td a{color:var(--dark)}td.tel span{display:block}
+tr.off td{color:#75828b;background:#f4f4f4}.tag{display:inline-block;border-radius:4px;padding:1px 7px;font-size:12.5px;font-weight:700;background:var(--warnbg);color:var(--warn);margin:0 4px 3px 0}
+.off .tag.c{background:#e3e3e3;color:#444}
+.box{background:#fff;border:1px solid var(--line);border-radius:10px;padding:28px 20px;text-align:center;max-width:520px;margin:32px auto}
+.box p{margin:0 0 16px}.err{background:#fdecec;color:#9b1c1c;border-radius:8px;padding:10px 14px;margin:0 0 14px;font-weight:700}
+.none{background:#fff;border:1px solid var(--line);padding:26px;text-align:center;color:var(--sub);margin:0}
+footer{text-align:center;color:var(--sub);font-size:12px;padding-bottom:24px}
+#pick{padding:8px;border-radius:8px;border:1px solid #9fb0ba;background:#fff;margin-bottom:12px;max-width:100%}
+@media(max-width:760px){
+ .reps{grid-template-columns:repeat(2,1fr)}table,tbody,tr,td{display:block}thead{display:none}table{border:0;background:none}
+ tr{background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:10px;display:grid;grid-template-columns:auto 1fr auto;gap:2px 10px}
+ td{border:0;padding:0}tr.off td{background:none}tr.off{background:#f4f4f4}
+ td.no{grid-area:1/1;color:var(--sub);font-size:13px}td.at{grid-area:1/2;color:var(--sub);font-size:13px}td.via{grid-area:1/3;color:var(--sub);font-size:13px}
+ td.salon{grid-area:2/1/3/4;font-size:16px}td.name{grid-area:3/1/4/4}td.rep_{grid-area:4/1/5/4}td.rep_::before{content:"担当："}td.tel{grid-area:5/1/6/4}td.tel a{display:inline-block;padding:4px 0}td.memo{grid-area:6/1/7/4}td.tel:empty,td.memo:empty{display:none}
+}
+</style>
+<script defer src="../portal/session-activity.js?v=1"></script>
+</head>
+<body>
+<header><div class="in"><h1>セミナー申込一覧</h1><a href="../">ポータルへ戻る</a></div></header>
+<main class="in">
+  <div class="box" id="gate" hidden><p id="gateText"></p><a class="btn main" href="../">ポータルを開く</a></div>
+  <select id="pick" aria-label="セミナーを選ぶ" hidden></select>
+  <div class="box" id="loading" role="status">申込一覧を読み込んでいます…</div>
+  <p class="err" id="err" role="alert" hidden></p>
+  <button class="btn" id="retry" type="button" hidden>もう一度読み込む</button>
+  <div id="app" hidden>
+    <div class="top"><div><h2 id="title"></h2><div class="date" id="date"></div></div><div class="total">参加予定<b id="total"></b>名</div></div>
+    <div class="upd"><button class="btn" id="reload" type="button">最新にする</button><span id="at" role="status"></span></div>
+    <p class="lb">担当別の人数（押すと、その担当だけ表示します）</p>
+    <div class="reps" id="reps"></div>
+    <div class="find"><input type="search" id="q" placeholder="サロン名・お名前で探す" aria-label="サロン名・お名前で探す"><label><input type="checkbox" id="off"><span id="offText"></span></label></div>
+    <p class="shown"><span id="shown" role="status"></span><button class="link" id="clear" type="button" hidden>絞り込みを解除</button></p>
+    <table id="table"><thead><tr><th>番号</th><th>申込日時</th><th>サロン名</th><th>お名前</th><th>担当</th><th>申込方法</th><th>電話・メール</th><th>確認すること</th></tr></thead><tbody id="body"></tbody></table>
+    <p class="none" id="none" hidden></p>
+  </div>
+</main>
+<footer id="ver"></footer>
+<script src="config.js"></script><script src="gas-relay.js"></script>
+<script>
+const APP_VERSION='v1.0.0';
+const $=i=>document.getElementById(i),NONE='登録なし',LIST=window.SEMINARS,relays={};
+let cur=LIST[0],data=null,rep='',busy=false,turn=0;
+$('ver').textContent=APP_VERSION;
+function session(){try{const s=JSON.parse(localStorage.getItem('bf_session'));return s&&s.token&&s.expires>Date.now()?s:null}catch(e){return null}}
+function gate(text){data=null;$('body').replaceChildren();$('gateText').textContent=text;$('gate').hidden=false;for(const i of['loading','app','err','retry'])$(i).hidden=true}
+const GATE={LOGIN:'ログインが必要です。ポータルからログインして、もう一度開いてください。',NO_PERMISSION:'この画面を見る権限がありません。前島さんに、権限の追加を頼んでください。'};
+// 中継で読み、使えない端末では通常の通信に切り替える（読むだけなので、やり直しても問題ない）
+async function read(s,token){
+  const body=JSON.stringify({action:'staffList',session_token:token}),ok=t=>{const j=JSON.parse(t);if(typeof j.success!=='boolean')throw 0;return j};
+  if(!s.noRelay){const r=relays[s.id]=relays[s.id]||createGasRelay({url:s.gas,fn:'api'});r.start();if(await r.waitReady(6000)){try{return ok(await r.call([body],25000))}catch(e){}}}
+  for(let i=0;i<3;i++){const c=new AbortController(),k=setTimeout(()=>c.abort(),25000);try{return ok(await(await fetch(s.gas,{method:'POST',body:new URLSearchParams({request:body}),credentials:'omit',signal:c.signal})).text())}catch(e){await new Promise(r=>setTimeout(r,600*(i+1)))}finally{clearTimeout(k)}}
+  return{success:false,error:'NETWORK'};
+}
+async function load(){
+  const s=session();if(!s){gate(GATE.LOGIN);return}
+  if(busy)return;busy=true;const me=++turn;$('reload').disabled=true;$('reload').textContent='読み込み中…';$('err').hidden=$('retry').hidden=true;$('loading').hidden=!!data;
+  const r=await read(cur,s.token);busy=false;$('reload').disabled=false;$('reload').textContent='最新にする';$('loading').hidden=true;
+  if(me!==turn){load();return}
+  if(r.success){data=r.data;$('gate').hidden=true;$('app').hidden=false;draw();return}
+  if(GATE[r.error]){gate(GATE[r.error]);return}
+  $('err').textContent=(data?'最新の一覧を読み込めませんでした。下は '+data.at.slice(5).replace('-','/')+' 時点の内容です。':'一覧を読み込めませんでした。')+'少し待ってから、もう一度お試しください。';$('err').hidden=false;$('retry').hidden=!!data;
+}
+const norm=t=>String(t).normalize('NFKC').toLowerCase().replace(/\s/g,''),repOf=r=>r.rep||NONE;
+function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
+function draw(){
+  const live=data.rows.filter(r=>r.status==='受付'),off=data.rows.length-live.length,count={};live.forEach(r=>count[repOf(r)]=(count[repOf(r)]||0)+1);
+  $('title').textContent=cur.name;$('date').textContent=cur.date;$('total').textContent=live.length;$('at').textContent=data.at.slice(5).replace('-','/')+' 時点';
+  const names=[...new Set([...data.reps,...data.rows.map(r=>r.rep).filter(Boolean),NONE])];if(rep&&!names.includes(rep))rep='';
+  $('reps').replaceChildren(...['',...names].map(n=>{const c=n?count[n]||0:live.length,b=el('button','rep'+(c?'':' zero')),v=el('b','',c);v.append(el('small','','名'));b.type='button';b.dataset.rep=n;b.setAttribute('aria-pressed',rep===n);b.append(el('span','',n||'全員'),v);b.onclick=()=>{rep=n;draw();$('reps').querySelector('[aria-pressed=true]').focus()};return b}));
+  $('offText').textContent='取り消した方も表示（'+off+'名）';
+  const q=norm($('q').value),rows=data.rows.filter(r=>($('off').checked||r.status==='受付')&&(!rep||repOf(r)===rep)&&(!q||norm(r.salon+r.name).includes(q))).sort((a,b)=>b.no-a.no);
+  $('body').replaceChildren(...rows.map(row));
+  $('shown').textContent=(rep?'担当 '+rep+'：':'')+rows.length+'件を表示（新しい順）';$('clear').hidden=!(rep||q);
+  $('table').hidden=!rows.length;$('none').hidden=!!rows.length;$('none').textContent=data.rows.length?'当てはまる申込はありません。':'まだ申込はありません。';
+}
+function row(r){
+  const tr=el('tr',r.status==='受付'?'':'off'),tel=el('td','tel'),memo=el('td','memo'),tag=(t,c)=>memo.append(el('span','tag'+(c||''),t));
+  const link=(v,h)=>{if(!v)return;const s=el('span'),a=el('a','',v);a.href=h;s.append(a);tel.append(s)};
+  link(r.phone,'tel:'+r.phone.replace(/[^\d+]/g,''));link(r.email,'mailto:'+encodeURIComponent(r.email).replace('%40','@'));
+  if(r.status!=='受付')tag(r.status==='取消'?'取り消し':r.status,' c');
+  else{if(r.reply==='送信失敗')tag('受付の返事が未達');if(r.remind==='送信失敗')tag('直前の案内が未達');if(r.memo)r.memo.split('／').forEach(m=>tag(m))}
+  tr.append(el('td','no',r.no),el('td','at',r.at.slice(5).replace('-','/')),el('td','salon',r.salon),el('td','name',r.name+' 様'),el('td','rep_',repOf(r)),el('td','via',r.via),tel,memo);return tr;
+}
+$('reload').onclick=$('retry').onclick=load;$('q').oninput=$('off').onchange=()=>draw();$('clear').onclick=()=>{rep='';$('q').value='';draw()};
+if(LIST.length>1){$('pick').append(...LIST.map(s=>{const o=el('option','',s.date+' '+s.name);o.value=s.id;return o}));$('pick').hidden=false;$('pick').onchange=()=>{cur=LIST.find(s=>s.id===$('pick').value);data=null;rep='';$('app').hidden=true;if(busy)turn++;else load()}}
+load();
+</script>
+</body>
+</html>
