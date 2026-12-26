@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="format-detection" content="telephone=no">
+<title>H.S.D オンラインセミナー 参加申込｜株式会社ビューフィールド</title>
+<style>
+:root{--r:#c4141f;--k:#111;--g:#666}*{box-sizing:border-box;margin:0}[hidden]{display:none!important}
+body{font-family:"Hiragino Sans","Noto Sans JP","Yu Gothic UI",sans-serif;background:#f3f1f0;color:#222;line-height:1.6;font-size:16px;-webkit-text-size-adjust:100%}
+header{background:var(--k);color:#fff;border-top:6px solid var(--r);padding:16px 18px 18px}header .i{max-width:480px;margin:auto}
+h1{font-size:15px;font-weight:700}.d{font-size:33px;font-weight:900;line-height:1.25;letter-spacing:-.5px;white-space:nowrap}.d small{font-size:16px;font-weight:700}
+.t{display:flex;gap:10px;align-items:center;margin-top:6px;font-weight:700;font-size:14px;flex-wrap:wrap}.t b{background:#fff;color:var(--r);padding:1px 10px;font-size:16px;font-weight:900}
+main{max-width:480px;margin:auto;padding:14px 14px 32px}.c{background:#fff;border-radius:12px;padding:18px 16px}
+h2{font-size:19px;line-height:1.4;margin-bottom:4px}.s{font-size:14px;color:var(--g)}
+label.f{display:block;font-weight:700;font-size:15px;margin-top:14px}input[type=text],input[type=email],input[type=tel]{width:100%;height:48px;font:inherit;font-size:17px;border:1px solid #aaa;border-radius:8px;padding:0 12px;background:#fff;color:#222;margin-top:4px}
+input:focus{outline:3px solid #f2b8bc;border-color:var(--r)}input.ng{border-color:var(--r);background:#fff5f5}.h{font-size:13px;color:var(--g);font-weight:400}
+.k{display:flex;gap:10px;align-items:flex-start;margin-top:16px;font-size:15px;font-weight:700}.k input{width:22px;height:22px;flex:none;accent-color:var(--r);margin-top:1px}
+button{font:inherit;cursor:pointer}.go{width:100%;height:56px;margin-top:18px;border:0;border-radius:28px;background:var(--r);color:#fff;font-weight:900;font-size:19px}.go:disabled{background:#aaa}
+.sub{display:block;margin:14px auto 0;background:none;border:0;color:#444;text-decoration:underline;font-size:14px;min-height:44px;padding:0 12px}
+.e{color:#b00d18;background:#fff0f0;border-radius:8px;padding:10px 12px;margin-top:14px;font-size:15px;font-weight:700}.n{background:#fff8e1;border-radius:8px;padding:8px 12px;margin-top:8px;font-size:14px}.n button{border:0;background:none;color:#0b57d0;text-decoration:underline;font-weight:700;padding:4px 0;min-height:36px}
+.w{background:#f5f3f2;border-radius:8px;padding:12px;margin:12px 0;font-weight:700;font-size:17px;overflow-wrap:anywhere}.p{font-size:12.5px;color:var(--g);margin-top:14px}
+.ld{text-align:center;padding:34px 0}.ld i{display:block;width:34px;height:34px;margin:0 auto 12px;border:4px solid #ddd;border-top-color:var(--r);border-radius:50%;animation:r 1s linear infinite}@keyframes r{to{transform:rotate(1turn)}}@media(prefers-reduced-motion:reduce){.ld i{animation-duration:4s}}
+.hp{position:absolute;left:-9999px}footer{max-width:480px;margin:auto;padding:0 16px 32px;font-size:13px;color:var(--g)}footer a{color:inherit}
+</style></head><body>
+<header><div class="i"><h1>H.S.D ハードワックス オンラインセミナー</h1><div class="d">1/26<small>（火）</small>19:10<small>〜19:30</small></div><div class="t"><b>たった20分</b><span>参加費無料</span><span>Zoomで開催</span></div></div></header>
+<main>
+<section class="c ld" id="loading" role="status"><i></i><span id="loadingText">申込フォームを開いています…</span></section>
+<form class="c" id="form" novalidate hidden>
+ <h2 id="title"></h2><p class="s" id="lead"></p>
+ <label class="f" for="salon">サロン名<input type="text" id="salon" autocomplete="organization" maxlength="80"></label>
+ <label class="f" for="name">お名前<input type="text" id="name" autocomplete="name" maxlength="50"></label>
+ <div id="webOnly" hidden>
+  <label class="f" for="email">メールアドレス<input type="email" id="email" autocomplete="email" autocapitalize="off" spellcheck="false" maxlength="200"></label><div class="h">Zoomの参加先をお送りします</div>
+  <div class="n" id="typo" hidden></div>
+  <label class="f" for="phone">電話番号<input type="tel" id="phone" autocomplete="tel" maxlength="30"></label><div class="h">メールが届かないときに、ご連絡します</div>
+  <label class="k"><input type="checkbox" id="agree"><span>サロン・美容の仕事をしています<br><span class="h">このセミナーは、サロン・美容従事者の方限定です</span></span></label>
+  <div class="hp" aria-hidden="true"><label>入力しないでください<input type="text" id="website" tabindex="-1" autocomplete="off"></label></div>
+ </div>
+ <div class="e" id="error" role="alert" hidden></div>
+ <button class="go" id="submit" type="submit">申し込む</button>
+ <p class="p">ご入力の内容は、株式会社ビューフィールドが、このセミナーの受付・ご連絡・プレゼントのお渡しに使います。</p>
+</form>
+<section class="c" id="done" hidden tabindex="-1"><h2 id="doneTitle"></h2><div class="w" id="who"></div><p id="doneText"></p>
+ <button class="go" id="close" type="button" hidden>トークに戻る</button><div class="e" id="doneError" role="alert" hidden></div>
+ <button class="sub" id="cancel" type="button" hidden>参加を取り消す</button>
+ <div id="confirm" hidden><p style="margin-top:14px;font-weight:700">参加を取り消しますか？</p><button class="go" id="cancelYes" type="button" style="background:#444">取り消す</button><button class="sub" id="cancelNo" type="button">取り消さない</button></div></section>
+</main>
+<footer>株式会社ビューフィールド　<a href="tel:0985853031">0985-85-3031</a><br>主催：株式会社ODP</footer>
+<script src="config.js"></script><script src="gas-relay.js"></script>
+<script>
+'use strict';
+const CFG=window.HSD_CONFIG,$=id=>document.getElementById(id),wait=ms=>new Promise(r=>setTimeout(r,ms));
+const CLOSE=Date.parse('2027-01-26T19:30:00+09:00');
+const newId=()=>(crypto.randomUUID?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join(''));
+let mode='web',token='',reqId=newId(),busy=false;
+const MSG={CLOSED:'申し込みの受付は終了しました。',REQUIRED:'サロン名とお名前を入力してください。',EMAIL:'メールアドレスの形をご確認ください。',PHONE:'電話番号を市外局番から入力してください。',AGREE:'「サロン・美容の仕事をしています」にチェックを入れてください。',INVALID_ID_TOKEN:'LINEの確認の期限が切れました。画面を閉じて、LINEからもう一度開いてください。',LIMIT:'ただいま受け付けできません。お電話（0985-85-3031）でお申し込みください。'};
+const FAIL='通信できませんでした。もう一度押してください。続くときは、お電話（0985-85-3031）でお申し込みください。';
+const relay=CFG.RELAY?createGasRelay({url:CFG.GAS_URL,fn:'api'}):null;
+
+// 途切れにくい中継を先に使い、使えない端末では通常の通信に切り替える。同じ申込は送信IDで1件にまとまる
+async function call(q,readyMs){
+ const s=JSON.stringify(q),good=t=>{const j=JSON.parse(t);if(typeof j.success!=='boolean'||/^(INTERNAL_ERROR|BUSY|LINE_UNAVAILABLE)$/.test(j.error||''))throw Error(j.error||'BAD');return j};
+ if(relay&&await relay.waitReady(readyMs||6000)){try{return good(await relay.call([s],25000))}catch(e){}}
+ for(let i=0;i<3;i++){const a=new AbortController(),t=setTimeout(()=>a.abort(),20000);
+  try{const r=await fetch(CFG.GAS_URL,{method:'POST',body:new URLSearchParams({request:s}),signal:a.signal});if(!r.ok)throw Error('HTTP');return good(await r.text())}catch(e){if(i<2)await wait(1000*(i+1))}finally{clearTimeout(t)}}
+ throw Error('NETWORK')}
+function show(id){for(const x of['loading','form','done'])$(x).hidden=x!==id;window.scrollTo(0,0)}
+function err(m,id){const e=$('error');e.hidden=!m;e.textContent=m||'';for(const x of['salon','name','email','phone'])$(x).classList.toggle('ng',x===id);if(id)$(id).focus()}
+function openForm(m,d){mode=m;const full=d&&d.salon_name&&d.staff_name;$('salon').value=(d&&d.salon_name)||$('salon').value;$('name').value=(d&&d.staff_name)||$('name').value;
+ $('webOnly').hidden=m!=='web';$('title').textContent=full?'この内容で申し込みます':'参加申込';
+ $('lead').textContent=full?'公式LINEのご登録内容です。よろしければ「申し込む」を押してください。':m==='line'?'サロン名とお名前を入力してください。受付の返事はLINEに届きます。':'受付の返事はメールでお送りします。すべて入力してください。';show('form')}
+function finish(o){$('doneTitle').textContent=o.title;$('who').textContent=o.who||'';$('who').hidden=!o.who;$('doneText').textContent=o.text;$('close').hidden=!(mode==='line'&&window.liff&&liff.isInClient());$('cancel').hidden=!o.cancel;$('confirm').hidden=true;$('doneError').hidden=true;show('done');$('done').focus({preventScroll:true})}
+const who=(s,n)=>s+'\u3000'+n+' 様';
+function sdk(){return new Promise((ok,ng)=>{const s=document.createElement('script');s.src=CFG.LIFF_SDK;s.onload=ok;s.onerror=ng;document.head.append(s);setTimeout(ng,10000)})}
+
+async function start(){
+ if(Date.now()>=CLOSE){finish({title:'受付は終了しました',text:'たくさんのお申し込みをありがとうございました。'});return}
+ if(relay)relay.start();
+ if(new URLSearchParams(location.search).get('from')!=='line'&&!/[?&]liff\./.test(location.search)){openForm('web');return}
+ try{await sdk();await liff.init({liffId:CFG.LIFF_ID});token=liff.isInClient()&&liff.getIDToken()||''}catch(e){token=''}
+ if(!token){openForm('web');return}
+ mode='line';$('loadingText').textContent='公式LINEのご登録内容を読み込んでいます…';
+ let j;try{j=await call({action:'prefill',id_token:token})}catch(e){openForm('line');return}
+ if(!j.success){if(j.error==='INVALID_ID_TOKEN'){openForm('web')}else openForm('line');return}
+ const d=j.data;if(!d.open){finish({title:'受付は終了しました',text:'たくさんのお申し込みをありがとうございました。'});return}
+ if(d.applied){already(d);return}
+ openForm(d.friend?'line':'web',d)}
+function already(d){finish({title:'お申し込み済みです',who:who(d.salon_name,d.staff_name),text:'1月26日（火）19:10に、Zoomでご参加ください。参加方法は、LINEのトークをご覧ください。',cancel:true})}
+
+const half=v=>v.normalize('NFKC').replace(/\s/g,'');
+const DOM={'gmail.con':'gmail.com','gmail.co':'gmail.com','gmail.cm':'gmail.com','gmai.com':'gmail.com','gmial.com':'gmail.com','gamil.com':'gmail.com','gmail.co.jp':'gmail.com','gmail.jp':'gmail.com','icloud.con':'icloud.com','iclod.com':'icloud.com','icoud.com':'icloud.com','yahoo.co.jo':'yahoo.co.jp','yahoo.co.j':'yahoo.co.jp','yaho.co.jp':'yahoo.co.jp','yahoo.cojp':'yahoo.co.jp','docomo.ne.jo':'docomo.ne.jp','docomo.co.jp':'docomo.ne.jp','ezweb.co.jp':'ezweb.ne.jp','softbank.co.jp':'softbank.ne.jp','outlook.con':'outlook.com','hotmail.con':'hotmail.com'};
+function typo(){const v=$('email').value=half($('email').value),[a,b]=v.split('@'),fix=DOM[(b||'').toLowerCase()],n=$('typo');n.hidden=!fix;n.textContent='';if(fix){const t=document.createElement('button');t.type='button';t.textContent=a+'@'+fix;t.onclick=()=>{$('email').value=a+'@'+fix;n.hidden=true};n.append('もしかして：',t)}}
+$('email').addEventListener('change',typo);$('phone').addEventListener('change',()=>{$('phone').value=half($('phone').value).replace(/[ー―−‐]/g,'-')});
+$('form').addEventListener('submit',async ev=>{ev.preventDefault();if(busy)return;
+ const s=$('salon').value.trim(),n=$('name').value.trim(),q={request_id:reqId,salon_name:s,staff_name:n};
+ if(!s)return err('サロン名を入力してください。','salon');if(!n)return err('お名前を入力してください。','name');
+ if(mode==='web'){$('email').value=half($('email').value);Object.assign(q,{action:'applyWeb',email:$('email').value,phone:half($('phone').value).replace(/[ー―−‐]/g,'-'),agree:$('agree').checked,website:$('website').value});
+  if(!/^[^\s@]+@[^\s@]+\.[A-Za-z]{2,}$/.test(q.email))return err(MSG.EMAIL,'email');if(q.phone.replace(/\D/g,'').length<10)return err(MSG.PHONE,'phone');if(!q.agree)return err(MSG.AGREE)}
+ else Object.assign(q,{action:'applyLine',id_token:token});
+ err('');busy=true;const b=$('submit');b.disabled=true;b.textContent='申し込んでいます…';
+ try{const j=await call(q);
+  if(j.success){const d=j.data||{};if(mode==='line')finish({title:'参加を受け付けました',who:who(d.salon_name||s,d.staff_name||n),text:d.replied?'LINEのトークに、受付の返事をお送りしました。':'受付の返事は、あとでLINEのトークにお送りします。',cancel:true});
+   else finish({title:'参加を受け付けました',who:who(s,n),text:q.email+' に、受付のメールをお送りします。10分たっても届かないときは、迷惑メールをご確認のうえ、お電話（0985-85-3031）ください。'})}
+  else if(j.error==='NOT_FRIEND'){openForm('web');err('受付の返事をお送りするため、メールアドレスを入力してください。','email')}
+  else err(MSG[j.error]||FAIL,{EMAIL:'email',PHONE:'phone'}[j.error])
+ }catch(e){err(FAIL)}finally{busy=false;b.disabled=false;b.textContent='申し込む'}});
+$('close').onclick=()=>liff.closeWindow();
+$('cancel').onclick=()=>{$('confirm').hidden=false;$('cancel').hidden=true};$('cancelNo').onclick=()=>{$('confirm').hidden=true;$('cancel').hidden=false};
+$('cancelYes').onclick=async()=>{if(busy)return;busy=true;$('cancelYes').disabled=true;$('doneError').hidden=true;
+ try{const j=await call({action:'cancel',id_token:token});if(!j.success)throw Error(j.error);reqId=newId();finish({title:'参加を取り消しました',text:'もう一度参加されるときは、LINEのカードから申し込めます。'})}
+ catch(e){$('doneError').textContent=MSG[e.message]||'取り消せませんでした。もう一度押すか、お電話（0985-85-3031）ください。';$('doneError').hidden=false}finally{busy=false;$('cancelYes').disabled=false}};
+start();
+</script></body></html>
