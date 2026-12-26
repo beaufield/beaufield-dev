@@ -1700,7 +1700,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.118.3-db';
+const APP_VERSION    = 'v1.118.4-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -5388,6 +5388,27 @@ async function _processOrderEntry(entry, initialSend) {
   return task;
 }
 
+// 自動確認で保存済みと分かったWeb発注の記録は、注文も記録も済み、出すファイルもないのでカートを片付ける。
+// CSV・PDFなどはファイルを発注先へまだ渡していないので残す（空にすると、発注したつもりで届かない）。
+// 数量の入力や出力の途中では触らない。戻り値は利用者へ知らせる文（片付けなければ空）
+function _finishRecoveredWebRecord(entry) {
+  if (orderRequestId !== entry.requestId || entry.params.outputType !== 'Web記録' ||
+      cartOutputBusy || cartOutputFeedback.phase ||
+      document.querySelector('.modal-overlay.open,dialog[open],#ai-mobile-modal:not([hidden])')) return '';
+  const message = `${entry.params.supplierName ? entry.params.supplierName + 'の' : ''}発注記録は保存済みでした（発注No ${savedOrderNo}）`;
+  if (document.getElementById('step-confirm').style.display === 'block') {
+    cartOutputFeedback = { format: 'Web記録' };
+    _finishExternalOutput(); // 確認画面は消さず、いつもの保存完了と同じ表示にする
+    return message;
+  }
+  if (document.getElementById('step-select').style.display === 'none') return '';
+  cartItems = []; savedOrderNo = null; orderRequestId = null; revisionBaseOrderNo = null; savedOrderInactive = null;
+  currentOrder = { supplierCode: '', supplierName: '', fax: '', staff: '', date: '', outputType: '' };
+  saveCart();
+  updateInventoryCartBtn();
+  return message + '。カートを空にしました';
+}
+
 async function recoverPendingOrders(manual = false) {
   if (!currentUser) return;
   const userId = String(currentUser.user_id || '');
@@ -5398,7 +5419,7 @@ async function recoverPendingOrders(manual = false) {
     updateOrderOutboxStatus();
     return;
   }
-  let completed = 0;
+  let completed = 0, finished = '';
   for (const entry of rows) {
     if (!_orderEntryMayResend(entry)) {
       // カートから離れた発注は照会だけ行う。1時間たっても登録がなければ控えを消して知らせる
@@ -5423,7 +5444,8 @@ async function recoverPendingOrders(manual = false) {
       try {
         const check = await _checkOrderEntry(entry);
         if (check && check.state === 'COMPLETE') {
-          _completeOrderEntry(entry, check.orderNo, check); completed++; continue;
+          _completeOrderEntry(entry, check.orderNo, check); completed++;
+          finished = _finishRecoveredWebRecord(entry) || finished; continue;
         }
       } catch(e) {
         // H4: 保存済みだが失効と判明した発注は「解決済み」として扱う（STALEにしない）
@@ -5432,7 +5454,10 @@ async function recoverPendingOrders(manual = false) {
       _markOrderEntry(entry, 'STALE', '7日以上未確定のため自動再送停止');
       continue;
     }
-    try { await _processOrderEntry(entry, entry.status === 'READY'); completed++; }
+    try {
+      await _processOrderEntry(entry, entry.status === 'READY'); completed++;
+      finished = _finishRecoveredWebRecord(entry) || finished;
+    }
     catch(e) {
       if (e && e.code === 'ORDER_NO_LONGER_ACTIVE') { completed++; continue; } // H4: 通常経路でも同じ扱い
       console.warn('[order outbox] recovery pending:', e);
@@ -5443,7 +5468,8 @@ async function recoverPendingOrders(manual = false) {
   try { renderCartOutputStatus(); } catch(e) { console.warn('[order outbox] cart status refresh failed:', e); }
   if (manual || completed > 0) {
     const remaining = _readOrderOutbox().filter(x => String(x.userId || '') === userId).length;
-    showToast(remaining === 0 ? `未確定の発注${completed}件を確認しました` : `確認完了: 登録済み${completed}件・未確定${remaining}件`, remaining ? 'error' : 'success');
+    if (finished) showToast(finished + (remaining ? `。ほかに未確定の発注が${remaining}件あります` : ''), remaining ? 'error' : 'success', 8000);
+    else showToast(remaining === 0 ? `未確定の発注${completed}件を確認しました` : `確認完了: 登録済み${completed}件・未確定${remaining}件`, remaining ? 'error' : 'success');
   }
 }
 
@@ -12067,12 +12093,12 @@ function hideLoading() {
   if (_loadingDepth === 0) document.getElementById('loading-overlay').classList.remove('open');
 }
 
-function showToast(msg, type = '') {
+function showToast(msg, type = '', ms = type === 'error' ? 8000 : 2800) {
   const el = document.getElementById('toast');
   el.textContent = msg;
   el.className = 'toast show' + (type ? ' ' + type : '');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), type === 'error' ? 8000 : 2800);
+  toastTimer = setTimeout(() => el.classList.remove('show'), ms);
 }
 
 function downloadBlob(blob, filename) {
