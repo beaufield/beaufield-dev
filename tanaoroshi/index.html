@@ -334,7 +334,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.25.0';
+const APP_VERSION = 'v0.26.0';
 // 練習モード（?practice=1）。端末内の別の保存場所だけで動き、数量・担当・提出をサーバーへ送らない（practice.js）。
 const PRACTICE = new URLSearchParams(location.search).get('practice') === '1';
 if (PRACTICE) document.body.classList.add('practice');
@@ -363,7 +363,7 @@ const S = {
   view: null,               // C.computeView の結果
   stack: [],                // 画面の履歴 [{name, params}]
   employee: { assignments: [], reviews: [], conflicts: [], recounts: [], users: [] }, lastSyncAt: '',
-  pref: { showBook: false, onlyOpenPlaces: false, onlyUncounted: false },
+  pref: { showBook: true, onlyOpenPlaces: false, onlyUncounted: false },
   deviceId: '',
   firstFailAt: 0, flushing: false, retryTimer: null, failCount: 0,
   metrics: [],
@@ -451,7 +451,14 @@ function recoverScanAudio() {
 window.addEventListener('pageshow', recoverScanAudio);
 document.addEventListener('visibilitychange', recoverScanAudio);
 function savePref() { try { localStorage.setItem(PREF_KEY, JSON.stringify(S.pref)); } catch (e) {} }
-function loadPref() { try { Object.assign(S.pref, JSON.parse(localStorage.getItem(PREF_KEY) || '{}')); } catch (e) {} }
+function loadPref() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(PREF_KEY) || '{}');
+    // 旧版は他の設定を変えただけでも初期値のオフを保存していた。新版で明示した選択だけを優先する。
+    if (saved.bookChosen !== true || typeof saved.showBook !== 'boolean') delete saved.showBook;
+    Object.assign(S.pref, saved);
+  } catch (e) {}
+}
 const isAdmin = () => S.me && S.me.role === 'admin';
 const sid = () => (S.session ? S.session.sessionId : null);
 // 未送信（この棚卸し分）。完了・確定の前に0であることを確かめる
@@ -999,7 +1006,7 @@ function bookToggleHtml() {
 }
 function bindBookToggle() {
   const pb = $('prefBook');
-  if (pb) pb.onchange = () => { S.pref.showBook = pb.checked; savePref(); };
+  if (pb) pb.onchange = () => { S.pref.showBook = pb.checked; S.pref.bookChosen = true; savePref(); };
 }
 function bookText(item) {
   return item.book == null ? '未取得' : (num(item.book) + ' ' + item.unit).trim();
