@@ -58,7 +58,7 @@
   .st-none { color: var(--text-light); font-weight: 700; }
   .st-done { color: #1E8E3E; font-weight: 700; font-size: 17px; }
   .st-pend { color: var(--warning); font-size: 12px; }
-  .st-other { color: var(--text-light); font-size: 12px; }
+  .st-other { color: #47534d; font-size: 14px; }
   .bar { height: 6px; background: #E5E5EA; border-radius: 3px; overflow: hidden; margin-top: 6px; }
   .bar > i { display: block; height: 100%; background: var(--success); }
 
@@ -146,6 +146,12 @@
   .qty-actions .btn { min-height: 42px; width: auto; flex: 1; padding: 6px; }
   .qty-actions .pri { flex: 2; }
   .qty-entry .pri:disabled { opacity: .48; }
+  /* 低い画面ではJAN登録と開始時在庫が並んでも、数字キーの高さを保って保存まで収める。 */
+  @media (max-height: 640px) {
+    .qty-entry { row-gap: 3px; }
+    .qty-entry #employeeHere:empty { display: none; }
+    .qty-entry .q-name { font-size: 17px; }
+  }
   #scanBox.jan-reading #qr-shaded-region { display: none !important; }
   #scanBox.jan-reading video { object-fit: contain; }
   #scanBox .jan-guide { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); border: 2px solid #fff; border-radius: 6px; pointer-events: none; box-shadow: 0 0 0 150vmax rgba(0,0,0,.17); }
@@ -301,7 +307,7 @@
       <label id="trialSetting">実計数に使う間隔 <select id="tallyInterval"><option value="600">0.6秒</option><option value="1000">1.0秒</option><option value="1400">1.4秒</option></select></label>
     </div>
     <div id="tallyControls" class="hidden">
-      <p id="tallySummary" class="tally-summary"></p>
+      <div id="tallySummary" class="tally-summary"></div>
       <div class="tally-actions">
         <button type="button" class="scan-action" id="tallyNext">読取を止める</button>
         <button type="button" class="scan-action save" id="tallySave" disabled>0個を保存</button>
@@ -328,7 +334,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.23.0';
+const APP_VERSION = 'v0.24.0';
 // 練習モード（?practice=1）。端末内の別の保存場所だけで動き、数量・担当・提出をサーバーへ送らない（practice.js）。
 const PRACTICE = new URLSearchParams(location.search).get('practice') === '1';
 if (PRACTICE) document.body.classList.add('practice');
@@ -976,6 +982,17 @@ function totals() {
   const inScope = S.shelves.filter(s => s.inScope);
   return { total, counted, shelves: inScope.length, done: inScope.filter(s => s.status === 'done').length };
 }
+// 数え直しを頼まれた商品は、別の棚を開いても参考の数字を出さない。
+function myRecount(code) {
+  return S.employee.recounts.some(r => r.code === code && r.assignee === S.me.userId && ['open', 'counted'].includes(r.state));
+}
+function canReadBook(item) {
+  return !!item && !PRACTICE && S.session?.status === 'counting' &&
+    (isAdmin() || S.me?.role === 'user') && !myRecount(item.code);
+}
+function bookText(item) {
+  return item.book == null ? '未取得' : (num(item.book) + ' ' + item.unit).trim();
+}
 function statusHtml(it, place) {
   // 進捗・提出と同じ商品コード単位で判定する。数量0の現物確認も計数済み。
   const all = S.view.byCode.get(it.code);
@@ -989,7 +1006,7 @@ function statusHtml(it, place) {
       `<div>全場所合計 ${num(all.total)} ${esc(it.unit)}</div>`;
   }
   if (all?.pending) h += '<div class="st-pend">端末保存・送信待ち</div>';
-  if (isAdmin() && S.pref.showBook) h += `<div class="st-other">帳簿 ${it.book == null ? '－' : num(it.book)}</div>`;
+  if (S.pref.showBook && canReadBook(it)) h += `<div class="st-other">帳簿 ${esc(bookText(it))}</div>`;
   return h;
 }
 
@@ -1017,12 +1034,15 @@ SCREENS.home = () => {
       <div class="muted" style="margin-top:6px">ストック確認: ${S.session.stockCheckedAt ? '済み' : 'まだ'}</div></div>
       <button class="btn pri" data-act="goPlaces">数える</button>
       <button class="btn sec" data-act="goMylog">自分の記録</button>${help}`;
+    const bookToggle = `<label class="toggle">商品一覧に帳簿在庫を表示する<input type="checkbox" id="prefBook" ${S.pref.showBook ? 'checked' : ''}></label>`;
     if (isAdmin()) {
       h += `<div class="card"><h2>管理者メニュー</h2>
         <div class="grid2"><button class="btn sec sm" data-act="goReport">進捗・差異</button><button class="btn sec sm" data-act="goClose">確定へ</button>
         <button class="btn sec sm" data-act="goAddShelves">棚を追加</button><button class="btn sec sm" data-act="printList">印刷用一覧</button>
         <button class="btn sec sm" data-act="goHistory">過去の棚卸し</button><button class="btn danger sm" data-act="cancelSession">中止する</button></div>
-        <label class="toggle">商品一覧に帳簿在庫を表示する<input type="checkbox" id="prefBook" ${S.pref.showBook ? 'checked' : ''}></label></div>`;
+        ${bookToggle}</div>`;
+    } else if (!PRACTICE && S.session.status === 'counting' && S.me?.role === 'user') {
+      h += `<div class="card">${bookToggle}<p class="muted">数量入力では、チェックに関係なく開始時のマスター在庫が見られます。</p></div>`;
     }
     h += `<div class="card"><h2>気づいたことをメモ</h2><textarea id="memoText" placeholder="迷った場面、読めなかった商品など"></textarea>
       <button class="btn sec sm" data-act="saveMemo">メモを残す</button></div>`;
@@ -1341,7 +1361,7 @@ function openQty(item, place, method, janRaw) {
     openSheet(`<div class="q-name">${esc(item.name)}</div>
       <div class="q-meta">${esc(item.code)}${item.jan ? '・JAN ' + esc(item.jan) : '・JANなし'}・${esc(C.shelfLabel(item.shelf))}${item.tier ? '-' + esc(item.tier) : ''}<span class="q-unit">${esc(item.unit || '個')}</span></div>
       <div class="q-have">${here ? `この場所で記録済み <b>${num(here.qty)}</b>` : 'この場所ではまだ数えていません'}
-      ${others.map(p => `　${esc(C.placeLabel(p))} ${num(all.places[p])}`).join('')}${isAdmin() && S.pref.showBook ? `　<span class="muted">帳簿 ${item.book == null ? '－' : num(item.book)}</span>` : ''}</div>
+      ${others.map(p => `　${esc(C.placeLabel(p))} ${num(all.places[p])}`).join('')}${canReadBook(item) ? `　<span class="muted">マスター在庫（開始時）${esc(bookText(item))}</span>` : ''}</div>
       ${here ? `<div class="modes"><button type="button" class="${st.mode === 'add' ? 'on' : ''}" data-m="add">追加で数えた（＋）</button><button type="button" class="${st.mode === 'replace' ? 'on' : ''}" data-m="replace">数え直した（置き換え）</button></div>` : ''}
       <div class="q-val ${st.val === '' ? 'empty' : ''}" id="qVal">${st.val === '' ? '数量' : esc(st.val)}</div>
       <div class="keys">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button type="button" data-k="${n}">${n}</button>`).join('')}
@@ -1374,7 +1394,7 @@ function openQty(item, place, method, janRaw) {
       if (qty >= 500 && !(await confirmYes('数量の確認', `${qty} ${item.unit || ''} です。よろしいですか？`, 'このまま保存'))) return;
       const hereQty = here ? here.qty : 0;
       const newTotal = (all ? all.total : 0) - (st.mode === 'replace' ? hereQty : 0) + qty;
-      if (!(isAdmin() && S.pref.showBook) && C.needsDiffCheck(item.book, newTotal)) {
+      if (!canReadBook(item) && !myRecount(item.code) && C.needsDiffCheck(item.book, newTotal)) {
         const k = await ask('もう一度数えますか？', '帳簿と差があるかもしれません。', [{ key: 'save', label: 'このまま保存', cls: 'pri' }, { key: 'again', label: '数え直す' }]);
         metric('diff_prompt', 1, { choice: k });
         if (k !== 'save') return;
@@ -2130,7 +2150,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => { if (timersStarted) {flush(); scheduleSync(); checkStart();} });
 window.addEventListener('beforeunload', e => { if (myOps().length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
-<script src="employee.js?rev=96d61cf628de"></script>
+<script src="employee.js?rev=be50e4a18e9e"></script>
 <script src="jan.js?rev=884de4151419"></script>
 <script src="practice.js?rev=ab5c955b5d80"></script>
 <script src="sales_files.js?rev=c38c100670f1"></script>

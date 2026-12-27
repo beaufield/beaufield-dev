@@ -205,16 +205,15 @@ function recountFor(code, place, tier) {
       ["open", "counted"].includes(r.state),
   );
 }
+// マスターの数は参考表示だけに使い、数える場所の入力値には使わない。
+function bookReference(item) {
+  if (!canReadBook(item)) return "";
+  return `<div class="qty-book" data-book-code="${esc(item.code)}">マスター在庫（開始時）<strong>${esc(bookText(item))}</strong></div>`;
+}
 function sharedHtml(item, place, tier, controls = false) {
   const rows = groupRows(item.code);
   const sum = rows.reduce((n, x) => n + x.qty, 0);
-  const hidden = S.employee.recounts.some(
-    (r) =>
-      r.code === item.code &&
-      r.assignee === S.me.userId &&
-      ["open", "counted"].includes(r.state),
-  );
-  if (hidden)
+  if (myRecount(item.code))
     return '<div class="warnbox">再カウント対象です。初回数量を見ずに「再カウント」画面から数えてください。</div>';
   return `<div class="card shared-records"><b>誰が・どこで登録したか</b>${
     rows.length
@@ -640,7 +639,7 @@ SCREENS.search = ({ place }) => {
       hits
         .map(
           (i) =>
-            `<div class="card"><button class="btn sec" data-act="pickSearch" data-code="${esc(i.code)}" data-place="${esc(place)}">${esc(i.name)}（${esc(i.code)}）</button><p>${itemTags(i)} ${esc(i.unit)}・定位置 ${esc(C.placeLabel(C.location(i.shelf, i.tier)))}${i.inScope ? "" : "・棚卸しの一覧にない商品"}</p>${sharedHtml(i, place, EMP.tier(place))}</div>`,
+            `<div class="card"><button class="btn sec" data-act="pickSearch" data-code="${esc(i.code)}" data-place="${esc(place)}">${esc(i.name)}（${esc(i.code)}）</button><p>${itemTags(i)} ${esc(i.unit)}・定位置 ${esc(C.placeLabel(C.location(i.shelf, i.tier)))}${i.inScope ? "" : "・棚卸しの一覧にない商品"}</p>${S.pref.showBook ? bookReference(i) : ""}${sharedHtml(i, place, EMP.tier(place))}</div>`,
         )
         .join("") ||
       ($("q").value.trim()
@@ -677,14 +676,10 @@ openQty = (item, place, method, janRaw, janMethod) => {
   read();
   const st = { value: "", mode: ids.length ? "" : "add", saving: false };
   const locationLabel = C.placeLabel(C.location(place, tier));
-  // 開始時の商品マスターを参考表示する。実棚数は本人が入力するまで空欄に保つ。
-  const bookReference = isAdmin()
-    ? `<p class="qty-book">マスター在庫（開始時）<strong>${item.book == null ? "未取得" : num(item.book) + " " + esc(item.unit)}</strong></p>`
-    : "";
   const home = homeElsewhere(item, place);
   openSheet(`<section class="qty-entry"><div class="q-name">${esc(item.name)}</div>
     ${home ? `<p class="warnbox"><b>${esc(home)}の商品です（今は${esc(C.placeLabel(place))}に入力中）</b><br>${esc(homeAdvice(place))}${esc(home)}を数えているときは「やめる」を押し、${esc(home)}を開きます。</p>` : ""}
-    ${bookReference}
+    ${bookReference(item)}
     <div class="qty-meta"><span>${method === "scan" ? "読取済み · " : ""}${esc(item.code)} · ${esc(locationLabel)} · ${esc(item.unit)}</span><button id="qtyHistory">登録履歴</button></div>
     ${needsDecision(item) ? `<p class="qty-preview">${itemTags(item)} ${item.review === "accepted" ? "管理者が「入力する」と決めた商品です。" : item.review === "excluded" ? "管理者が「入力しない」と決めた商品です。また見つけた数を残すと、管理者がもう一度確認します。" : item.inScope ? "廃番の商品です。" : "棚卸しの一覧にない商品です。販売管理へ入力するかは管理者が決めます。"}</p>` : ""}
     <div id="employeeHere"></div><div id="janBox" class="hidden"></div>
@@ -1128,6 +1123,7 @@ function renderScanner() {
   $("tallySummary").textContent = last
     ? last.name + "　" + row.qty + "個 ／ 未保存 " + d.ops.length + "個" + (home ? "\n" + home + "の商品です。" + homeAdvice(d.place) : "")
     : "未保存 0個";
+  if (last) $("tallySummary").insertAdjacentHTML("beforeend", bookReference(last));
   $("tallyNext").textContent = scan.userPaused ? "読取を再開" : "読取を止める";
   $("tallyNext").disabled = EMP.busy || scan.camera !== "ready";
   $("tallySave").textContent = d.ops.length + "個を保存";
@@ -1675,6 +1671,7 @@ Object.assign(ACT, {
     if (recountFor(e.code,e.place,e.tier)) return toast("再カウントの確認中です", "error");
     const item = S.index.byCode.get(e.code);
     openSheet(`<form id="correctForm" class="qty-entry"><div class="q-name">${esc(item?.name || e.memo || e.janRaw || "未登録商品")}</div>
+      ${bookReference(item)}
       <div>${esc(C.placeLabel(C.location(e.place,e.tier)))}　登録数量 ${num(e.qty)} ${esc(item?.unit || "")}</div>
       <label for="correctQty">修正後の数量</label><input id="correctQty" type="text" inputmode="numeric" pattern="[0-9]{1,5}" maxlength="5" required value="${e.qty}">
       ${e.kind==="item" ? requestFields() : ""}
@@ -2195,6 +2192,12 @@ document.head.appendChild(employeeStyle);
 // 商品の検索中は入力欄を作り直さない。
 const employeeRenderLight = renderLight;
 renderLight = () => {
+  // 入力・検索中に再カウントの依頼や新しい写しが届いても、入力内容やフォーカスを保つ。
+  for (const node of document.querySelectorAll("[data-book-code]")) {
+    const item = S.index?.byCode.get(node.dataset.bookCode);
+    node.hidden = !canReadBook(item);
+    if (!node.hidden) node.querySelector("strong").textContent = bookText(item);
+  }
   if (document.activeElement?.id === "q") return;
   employeeRenderLight();
 };
