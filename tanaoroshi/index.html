@@ -321,7 +321,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.20.2';
+const APP_VERSION = 'v0.21.0';
 // 練習モード（?practice=1）。端末内の別の保存場所だけで動き、数量・担当・提出をサーバーへ送らない（practice.js）。
 const PRACTICE = new URLSearchParams(location.search).get('practice') === '1';
 if (PRACTICE) document.body.classList.add('practice');
@@ -1230,6 +1230,7 @@ SCREENS.report = async (params) => {
   const live = r.session.status === 'counting' && sid() === r.session.sessionId;
   const sum = r.summary;
   let h = `<div class="card"><h2>${esc(r.session.name)}</h2><div class="muted">${esc(statusText(r.session.status))}・対象 ${num(sum.inScopeItems)} 品・未 ${num(sum.uncountedItems)} 品・完了 ${sum.shelvesDone}／${sum.shelves} 棚</div></div>
+    ${!PRACTICE && isAdmin() ? `<button class="btn dark" data-act="openSales" data-id="${esc(r.session.sessionId)}">販売管理用の出力</button>` : ''}
     <button class="btn sec" data-act="discontinueList" data-id="${esc(r.session.sessionId)}">商品情報の修正依頼一覧</button>
     <button class="btn sec" data-act="foundList" data-id="${esc(r.session.sessionId)}">廃番・管理外の発見品</button>
     <div class="tabs"><button class="${tab === 'progress' ? 'on' : ''}" data-act="repTab" data-tab="progress">進捗</button>
@@ -2124,6 +2125,8 @@ window.addEventListener('beforeunload', e => { if (myOps().length) { e.preventDe
 </script>
 <script src="employee.js?rev=79917f4fbd04"></script>
 <script src="practice.js?rev=9216015c5030"></script>
+<script src="sales_files.js?rev=c38c100670f1"></script>
+<script src="sales.js?rev=d48b9bf55060"></script>
 <script>startSingleTab();</script>
 </body>
 </html>
