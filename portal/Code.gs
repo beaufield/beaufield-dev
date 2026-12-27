@@ -10,7 +10,7 @@
 
 // スクリプトプロパティから機密値を取得（コードへの直書き禁止）
 const _PROPS        = PropertiesService.getScriptProperties();
-const VERSION       = 'v1.17.0';
+const VERSION       = 'v1.17.1';
 // ポータル画面（GitHub Pages）のURL。旧HTML向けの更新案内タイルのリンク先に使う。
 const PORTAL_URL    = 'https://beaufield.github.io/beaufield-dev/';
 const AUTH_SHEET_ID = _PROPS.getProperty('AUTH_SHEET_ID');
@@ -67,12 +67,6 @@ const APP_MASTER = [
     label:   'BCARTマスター管理',
     icon:    '🛒',
     url:     'https://beaufield.github.io/beaufield-dev/bcart-integration/master-tool/'
-  },
-  {
-    appName: 'bcart-orders',
-    label:   'Bカート受注確認',
-    icon:    '🧾',
-    url:     'https://beaufield.github.io/beaufield-dev/bcart-integration/order-viewer/'
   },
   {
     appName: 'expense-approval',

@@ -26,7 +26,7 @@
 // ============================================================
 
 const _PROPS        = PropertiesService.getScriptProperties();
-const VERSION        = 'v1.4.1';
+const VERSION        = 'v1.4.2';
 const APP_NAME        = 'auth-admin';
 const AUTH_SHEET_ID  = _PROPS.getProperty('AUTH_SHEET_ID');
 
@@ -640,7 +640,6 @@ function _setupAppsSheet(ss) {
     ['serial-apps',       'シリアルNo管理',           '🏷️', 'https://beaufield.github.io/beaufield-dev/serial-apps/',                     'user,admin', '',                           30, 'active', ''],
     ['yoyaku-kanri',      '予約管理',                '📋', 'https://beaufield.github.io/beaufield-dev/yoyaku-kanri/',                    'user,admin', 'admin=事務,user=営業',       40, 'active', ''],
     ['bcart-master',      'BCARTマスター管理',        '🛒', 'https://beaufield.github.io/beaufield-dev/bcart-integration/master-tool/',   'user,admin', 'admin=編集可,user=閲覧のみ', 50, 'active', ''],
-    ['bcart-orders',      'Bカート受注確認',          '🧾', 'https://beaufield.github.io/beaufield-dev/bcart-integration/order-viewer/',  'user,admin', '',                           60, 'active', ''],
     ['expense-approval',  '経費事前申請',             '💰', 'https://beaufield.github.io/beaufield-dev/expense-approval/',                'user,admin', '',                           70, 'active', ''],
     ['project-dashboard', 'プロジェクトダッシュボード', '📊', 'https://beaufield.github.io/beaufield-dev/project-dashboard/',              'user,admin', '',                           80, 'active', ''],
     ['line-progress',     'LINE登録進捗',             '📈', 'https://beaufield.github.io/beaufield-dev/line-progress/',                   'user,admin', '',                           90, 'active', ''],
