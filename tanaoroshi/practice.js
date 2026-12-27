@@ -2,7 +2,7 @@
 // 練習モード。説明会や予行で、実際の商品を読みながら操作を試すための画面。
 //  ・index.html の rpc() が、すべてのDB呼び出しをここへ渡す。数量・担当・提出はこの端末の中だけで処理する
 //  ・端末内の保存場所（IndexedDB）・端末番号・設定・タブの排他も本番と別の名前を使う
-//  ・通信するのは、ログインの確認・商品名の一覧・手順書の読み出しだけ
+//  ・通信するのは、ログインの確認・商品とマスター在庫の一覧・手順書の読み出しだけ
 const Practice = (() => {
   const CATALOG = 'practice:catalog', SHELF = '練習';
   const reply = (extra = {}) => ({ success: true, ...extra });
@@ -17,6 +17,7 @@ const Practice = (() => {
   ];
   // 棚の一覧には出ず、検索かバーコードで見つける廃番・在庫管理しない商品。
   const FOUND = ['練習-5', '2999999000055', '練習用 旧シャンプー（廃番・検索して2本と入力）', 'れんしゅうようきゅうしゃんぷー', '本'];
+  const sampleCodes = new Set([...SAMPLES, FOUND].map(row => row[0]));
   let me = null, catalog = null, db = null, liveSession = null;
   const dbKey = () => 'practice:server:' + me.userId;
 
@@ -39,16 +40,31 @@ const Practice = (() => {
   }
   async function loadCatalog(online) {
     const cached = await kvGet(CATALOG).catch(() => null);
-    if (!online && cached) { catalog = cached; return; }
+    // 同じ端末を別の人が使っても在庫の写しを引き継がない。旧版の一覧は数量なしで練習を続ける。
+    const useSaved = () => {
+      if (!cached || (cached.userId && cached.userId !== me.userId)) return false;
+      if (!cached.userId) for (const row of cached.items) row[9] = row[11] = null;
+      catalog = { ...cached, fromCache: true };
+      return true;
+    };
+    if (!online && useSaved()) return;
     let r;
-    try { r = await remoteRpc('st_practice_catalog', {}, { timeout: 30000 }); }
-    catch (e) { if (!(e instanceof NetError) || !cached) throw e; catalog = cached; return; }
+    try { r = await remoteRpc('st_practice_catalog', { includeBook: true }, { timeout: 30000 }); }
+    catch (e) { if (e instanceof NetError && useSaved()) return; throw e; }
     if (!r.success) {
-      if (cached) { catalog = cached; return; }
+      if (r.error === 'SESSION_INVALID' || r.error === 'FORBIDDEN') throw new AuthError(r.error);
       throw new Error('PRACTICE_NOT_READY');
     }
-    catalog = { items: r.items, shelves: r.shelves };
+    catalog = { userId: me.userId, fetchedAt: new Date().toISOString(), items: r.items, shelves: r.shelves };
     await kvPut(CATALOG, catalog);
+  }
+  function bookNotice() {
+    if (!catalog || catalog.fromCache) {
+      const when = C.fmtJst(catalog?.fetchedAt);
+      return (when ? `前回（${when}）に取得した在庫数です。` : '在庫数は未取得です。') +
+        '電波のある場所で練習を開き直すと更新できます。';
+    }
+    return '実際の商品を選ぶと、数量入力でマスター在庫が見られます。「練習棚」の見本には表示されません。';
   }
   const fresh = () => ({ sessionId: C.uuid(), createdAt: new Date().toISOString(), seq: 0, entries: {}, assignments: {}, epochs: {}, done: {}, submittedOnce: false });
   const save = () => kvPut(dbKey(), db);
@@ -178,7 +194,7 @@ const Practice = (() => {
   const call = (name, p) => { const r = queue.then(() => answer(name, structuredClone(p))); queue = r.catch(() => {}); return r; };
 
   async function reset() {
-    // 商品名の一覧だけ残し、圏外でもすぐにやり直せるようにする。
+    // 商品と在庫の一覧を残し、圏外でもすぐにやり直せるようにする。
     await new Promise((resolve, reject) => {
       const t = IDB.db.transaction(['kv', 'outbox', 'rejected'], 'readwrite');
       const kv = t.objectStore('kv'), keys = kv.getAllKeys();
@@ -212,7 +228,9 @@ const Practice = (() => {
       ['「練習棚」を提出する', db.submittedOnce],
     ];
   }
-  return { call, reset, watchLive, bar, steps };
+  return { call, reset, watchLive, bar, steps, bookNotice,
+    isSample: code => sampleCodes.has(code),
+    bookLabel: () => catalog && !catalog.fromCache ? 'マスター在庫（練習開始時）' : 'マスター在庫（前回取得時）' };
 })();
 const practiceRpc = Practice.call;
 
@@ -233,13 +251,15 @@ if (PRACTICE) {
   document.title = '【練習】棚卸し';
   SCREENS.home = () => {
     setChrome('棚卸しの練習');
-    $('main').innerHTML = `<div class="card"><h2>試してみること</h2>${Practice.steps().map(([text, done]) => `<div class="row"><div class="main">${done ? '✅' : '⬜'} ${esc(text)}</div></div>`).join('')}
-        <p class="muted">「練習棚」は説明用の4品で、廃番の「旧シャンプー」だけは検索で見つけます。ほかの棚には実際の商品が並びます。入力はこのスマホの中だけに残るので、全員が同じ棚で同時に練習できます。</p></div>
-      <button class="btn pri" data-act="goPlaces">数える</button>
+    $('main').innerHTML = `<button class="btn pri" data-act="goPlaces">数える</button>
       <button class="btn sec" data-act="goMylog">自分の記録</button>
+      <div class="card">${bookToggleHtml()}<p class="muted">${esc(Practice.bookNotice())}</p></div>
+      <div class="card"><h2>試してみること</h2>${Practice.steps().map(([text, done]) => `<div class="row"><div class="main">${done ? '✅' : '⬜'} ${esc(text)}</div></div>`).join('')}
+        <p class="muted">「練習棚」は説明用の4品で、廃番の「旧シャンプー」だけは検索で見つけます。ほかの棚には実際の商品が並びます。入力はこのスマホの中だけに残るので、全員が同じ棚で同時に練習できます。</p></div>
       <button class="btn sec" data-act="openHelp">使い方の手順書</button>
       <button class="btn danger" data-act="practiceReset">最初からやり直す</button>
       <button class="btn sec" data-act="practiceEnd">練習を終える</button>`;
+    bindBookToggle();
   };
   setInterval(Practice.watchLive, 60000);
 }

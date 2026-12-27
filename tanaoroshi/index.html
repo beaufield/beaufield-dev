@@ -334,7 +334,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.24.0';
+const APP_VERSION = 'v0.25.0';
 // 練習モード（?practice=1）。端末内の別の保存場所だけで動き、数量・担当・提出をサーバーへ送らない（practice.js）。
 const PRACTICE = new URLSearchParams(location.search).get('practice') === '1';
 if (PRACTICE) document.body.classList.add('practice');
@@ -704,7 +704,8 @@ async function reloadAfter(done) {
 async function loadSession(active, offline) {
   if (!offline) kvPut('boot', { userId: S.bf.user_id, me: S.me, productInfo: S.productInfo, employeeVersion: 1, optionalTier: true, active: active || null }).catch(() => {});
   if (!active) { S.itemVersion=null; S.sent=[]; S.employee={assignments:[],reviews:[],conflicts:[],recounts:[],users:[],sync:[]}; S.session = null; S.index = null; S.server = new Map(); S.seq = 0; rebuildView(); return; }
-  const cachedItems = await kvGet('items').catch(() => null);
+  // 練習は起動時に商品一覧を読み込み済み。前回の在庫を新しく取得した値として一瞬でも表示しない。
+  const cachedItems = PRACTICE && !offline ? null : await kvGet('items').catch(() => null);
   const cachedState = await kvGet('state').catch(() => null);
   if (sid()!==active.sessionId) {
     S.employee={assignments:[],reviews:[],conflicts:[],recounts:[],users:[],sync:[]};
@@ -987,8 +988,18 @@ function myRecount(code) {
   return S.employee.recounts.some(r => r.code === code && r.assignee === S.me.userId && ['open', 'counted'].includes(r.state));
 }
 function canReadBook(item) {
-  return !!item && !PRACTICE && S.session?.status === 'counting' &&
+  return !!item && (!PRACTICE || !Practice.isSample(item.code)) && S.session?.status === 'counting' &&
     (isAdmin() || S.me?.role === 'user') && !myRecount(item.code);
+}
+function bookLabel() {
+  return PRACTICE ? Practice.bookLabel() : 'マスター在庫（開始時）';
+}
+function bookToggleHtml() {
+  return `<label class="toggle">商品一覧に帳簿在庫を表示する<input type="checkbox" id="prefBook" ${S.pref.showBook ? 'checked' : ''}></label>`;
+}
+function bindBookToggle() {
+  const pb = $('prefBook');
+  if (pb) pb.onchange = () => { S.pref.showBook = pb.checked; savePref(); };
 }
 function bookText(item) {
   return item.book == null ? '未取得' : (num(item.book) + ' ' + item.unit).trim();
@@ -1034,7 +1045,7 @@ SCREENS.home = () => {
       <div class="muted" style="margin-top:6px">ストック確認: ${S.session.stockCheckedAt ? '済み' : 'まだ'}</div></div>
       <button class="btn pri" data-act="goPlaces">数える</button>
       <button class="btn sec" data-act="goMylog">自分の記録</button>${help}`;
-    const bookToggle = `<label class="toggle">商品一覧に帳簿在庫を表示する<input type="checkbox" id="prefBook" ${S.pref.showBook ? 'checked' : ''}></label>`;
+    const bookToggle = bookToggleHtml();
     if (isAdmin()) {
       h += `<div class="card"><h2>管理者メニュー</h2>
         <div class="grid2"><button class="btn sec sm" data-act="goReport">進捗・差異</button><button class="btn sec sm" data-act="goClose">確定へ</button>
@@ -1048,7 +1059,7 @@ SCREENS.home = () => {
       <button class="btn sec sm" data-act="saveMemo">メモを残す</button></div>`;
   }
   $('main').innerHTML = h;
-  const pb = $('prefBook'); if (pb) pb.onchange = () => { S.pref.showBook = pb.checked; savePref(); };
+  bindBookToggle();
 };
 
 // ---------- S3 場所の一覧 ----------
@@ -1361,7 +1372,7 @@ function openQty(item, place, method, janRaw) {
     openSheet(`<div class="q-name">${esc(item.name)}</div>
       <div class="q-meta">${esc(item.code)}${item.jan ? '・JAN ' + esc(item.jan) : '・JANなし'}・${esc(C.shelfLabel(item.shelf))}${item.tier ? '-' + esc(item.tier) : ''}<span class="q-unit">${esc(item.unit || '個')}</span></div>
       <div class="q-have">${here ? `この場所で記録済み <b>${num(here.qty)}</b>` : 'この場所ではまだ数えていません'}
-      ${others.map(p => `　${esc(C.placeLabel(p))} ${num(all.places[p])}`).join('')}${canReadBook(item) ? `　<span class="muted">マスター在庫（開始時）${esc(bookText(item))}</span>` : ''}</div>
+      ${others.map(p => `　${esc(C.placeLabel(p))} ${num(all.places[p])}`).join('')}${canReadBook(item) ? `　<span class="muted">${bookLabel()}${esc(bookText(item))}</span>` : ''}</div>
       ${here ? `<div class="modes"><button type="button" class="${st.mode === 'add' ? 'on' : ''}" data-m="add">追加で数えた（＋）</button><button type="button" class="${st.mode === 'replace' ? 'on' : ''}" data-m="replace">数え直した（置き換え）</button></div>` : ''}
       <div class="q-val ${st.val === '' ? 'empty' : ''}" id="qVal">${st.val === '' ? '数量' : esc(st.val)}</div>
       <div class="keys">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button type="button" data-k="${n}">${n}</button>`).join('')}
@@ -2150,9 +2161,9 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => { if (timersStarted) {flush(); scheduleSync(); checkStart();} });
 window.addEventListener('beforeunload', e => { if (myOps().length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
-<script src="employee.js?rev=be50e4a18e9e"></script>
+<script src="employee.js?rev=367d56d365c9"></script>
 <script src="jan.js?rev=884de4151419"></script>
-<script src="practice.js?rev=ab5c955b5d80"></script>
+<script src="practice.js?rev=091f230a51a6"></script>
 <script src="sales_files.js?rev=c38c100670f1"></script>
 <script src="sales.js?rev=d48b9bf55060"></script>
 <script>startSingleTab();</script>

@@ -208,7 +208,7 @@ function recountFor(code, place, tier) {
 // マスターの数は参考表示だけに使い、数える場所の入力値には使わない。
 function bookReference(item) {
   if (!canReadBook(item)) return "";
-  return `<div class="qty-book" data-book-code="${esc(item.code)}">マスター在庫（開始時）<strong>${esc(bookText(item))}</strong></div>`;
+  return `<div class="qty-book" data-book-code="${esc(item.code)}">${bookLabel()}<strong>${esc(bookText(item))}</strong></div>`;
 }
 function sharedHtml(item, place, tier, controls = false) {
   const rows = groupRows(item.code);
@@ -631,7 +631,7 @@ SCREENS.search = ({ place }) => {
     `全商品から検索（${C.placeLabel(C.location(place, EMP.tier(place)))}）`,
   );
   $("main").innerHTML =
-    `<input type="text" id="q" placeholder="商品名・かな・商品コード・JAN" autocomplete="off"><p class="muted">棚卸開始時の商品マスター全体から探します。${S.offline ? "通信断中は端末に保持した範囲です。" : ""}</p><div id="qres"></div><button class="btn sec" data-act="unknownNoJan" data-place="${esc(place)}">見つからない商品を仮登録</button>`;
+    `<input type="text" id="q" placeholder="商品名・かな・商品コード・JAN" autocomplete="off"><p class="muted">${PRACTICE ? "練習用の商品と、取得した商品マスター全体から探します。" : "棚卸開始時の商品マスター全体から探します。"}${S.offline ? "通信断中は端末に保持した範囲です。" : ""}</p><div id="qres"></div><button class="btn sec" data-act="unknownNoJan" data-place="${esc(place)}">見つからない商品を仮登録</button>`;
   $("q").oninput = () => {
     const all = C.searchItems(S.index, $("q").value, Infinity), hits = all.slice(0, 50);
     $("qres").innerHTML = (all.length > hits.length
