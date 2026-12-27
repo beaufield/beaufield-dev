@@ -309,25 +309,69 @@ const PRODUCT_OPTIONS = [
   ["JANコードの修正依頼", "JANコードが違う"], ["棚番の修正依頼", "棚番が違う"], ["その他の修正依頼", "その他"]
 ];
 const NOTE_PREFIX = "修正メモ：";
+// 棚番の変更先は「J-003」、段を選んでいなければ「J」。修正依頼と同じく計数のメモに1行で残す。
+const SHELF_PREFIX = "棚番の変更先：";
+const SHELF_REQUEST = "棚番の修正依頼";
+function shelfTarget(lines) {
+  const m = /^(.+?)(?:-(\d{3}))?$/.exec(lines.filter(x => x.startsWith(SHELF_PREFIX)).at(-1)?.slice(SHELF_PREFIX.length) || "");
+  return m && lines.includes(SHELF_REQUEST) ? { shelf: m[1], tier: m[2] || "" } : null;
+}
+const shelfText = (shelf, tier) => C.shelfLabel(shelf) + (tier ? "・" + tier + "段" : "");
+// 商品マスターにある棚だけを、棚一覧と同じ順に出す。
+function masterShelves() {
+  const known = new Map(S.shelves.map(s => [s.shelf, s.sort]));
+  for (const i of S.index.list) if (!known.has(i.shelf)) known.set(i.shelf, Infinity);
+  return [...known].filter(([s]) => s && !C.isStock(s)).sort((a, b) => a[1] === b[1] ? (a[0] < b[0] ? -1 : 1) : a[1] - b[1]).map(x => x[0]);
+}
+// その棚で使っている段。途中の段は、いま商品がなくても選べるようにする。
+function masterTiers(shelf) {
+  const used = new Set(S.index.list.filter(i => i.shelf === shelf && /^\d{3}$/.test(i.tier)).map(i => i.tier));
+  const top = Math.max(0, ...[...used].map(Number).filter(n => n < 100));
+  for (let n = 0; n <= top; n++) used.add(String(n).padStart(3, "0"));
+  return [...used].sort();
+}
 const memoLines = e => (e.memo || "").split("\n").filter(Boolean);
-const baseLines = e => memoLines(e).filter(m => !PRODUCT_OPTIONS.some(([tag])=>tag===m) && !m.startsWith(NOTE_PREFIX));
+const baseLines = e => memoLines(e).filter(m => !PRODUCT_OPTIONS.some(([tag])=>tag===m) && !m.startsWith(NOTE_PREFIX) && !m.startsWith(SHELF_PREFIX));
 const productNotes = lines => lines.filter(m=>m.startsWith(NOTE_PREFIX)).map(m=>m.slice(NOTE_PREFIX.length)).join("／");
 function requestFields() {
   return `<details class="product-options" id="productOptions"><summary id="productSummary">商品情報の修正依頼（任意）</summary>
     <div class="muted">複数選択可。チェックだけで依頼できます。</div><div class="choices">
     ${PRODUCT_OPTIONS.map(([tag,label],i)=>`<label><input type="checkbox" id="${i?'productOption'+i:'requestDiscontinue'}" value="${tag}">${label}</label>`).join("")}
-    </div><input type="text" maxlength="100" id="productNote" autocomplete="off" placeholder="補足（任意）例：正しい棚は J"></details>`;
+    </div><div id="shelfRequest" class="shelf-request hidden"><p id="shelfNow"></p><div class="choices">
+      <label>変更先の棚<select id="newShelf"></select></label><label>段<select id="newTier"></select></label></div>
+      <p class="muted">一覧にない棚は、下の補足に書いてください。</p></div>
+    <input type="text" maxlength="100" id="productNote" autocomplete="off" placeholder="補足（任意）"></details>`;
 }
-function bindRequests(entries=[], changed=()=>{}) {
+function bindRequests(item, entries=[], changed=()=>{}) {
   const panel=$("productOptions"), boxes=[...panel.querySelectorAll("input[type=checkbox]")], note=$("productNote");
+  const shelf=$("newShelf"), tier=$("newTier"), shelfBox=boxes.find(b=>b.value===SHELF_REQUEST);
   let touched=false;
+  // 棚と段の選択肢。いまの登録と同じ棚番は選べない。以前に選んだ棚番は、商品マスターから消えていても残す。
+  const option=(v,label,on,off)=>`<option value="${esc(v)}" ${on?"selected":""} ${off?"disabled":""}>${esc(label)}</option>`;
+  function drawTier(to) {
+    const tiers=to?.shelf ? masterTiers(to.shelf) : [];
+    if (to?.tier && !tiers.includes(to.tier)) tiers.push(to.tier);
+    const same=to?.shelf===item?.shelf;
+    tier.innerHTML=option("",to?.shelf?"選んでください":"先に棚を選択",!to?.tier)+tiers.map(t=>{const now=same && t===item?.tier;return option(t,t+"段"+(now?"（今の段）":""),t===to?.tier && !now,now);}).join("");
+    tier.disabled=!to?.shelf;
+  }
+  function drawShelf(to) {
+    const shelves=masterShelves();
+    if (to?.shelf && !shelves.includes(to.shelf)) shelves.push(to.shelf);
+    shelf.innerHTML=option("","選んでください",!to?.shelf)+shelves.map(s=>option(s,C.shelfLabel(s)+(s===item?.shelf?"（今の棚）":""),s===to?.shelf)).join("");
+    drawTier(to);
+    $("shelfNow").textContent="今の登録："+(item?.shelf ? shelfText(item.shelf,item.tier) : "棚番なし");
+  }
+  const target=()=>shelfBox.checked && shelf.value ? SHELF_PREFIX+shelf.value+(tier.value ? "-"+tier.value : "") : "";
   function selected() {
     const tags=boxes.filter(b=>b.checked).map(b=>b.value);
     if (!tags.length && note.value.trim()) tags.push("その他の修正依頼");
     return tags;
   }
   function summary() {
-    const labels=PRODUCT_OPTIONS.filter(([tag])=>selected().includes(tag)).map(x=>x[1]);
+    const to=target() && "棚番を"+shelfText(shelf.value,tier.value)+"へ";
+    const labels=PRODUCT_OPTIONS.filter(([tag])=>selected().includes(tag)).map(x=>x[0]===SHELF_REQUEST && to || x[1]);
+    $("shelfRequest").classList.toggle("hidden",!shelfBox.checked);
     $("productSummary").textContent=labels.length ? "修正依頼："+labels.join("・") : "商品情報の修正依頼（任意）";
   }
   function load(list) {
@@ -335,11 +379,12 @@ function bindRequests(entries=[], changed=()=>{}) {
     const lines=[...new Set(list.flatMap(memoLines))];
     boxes.forEach(b=>b.checked=lines.includes(b.value));
     note.value=productNotes(lines);
+    drawShelf(shelfTarget(lines));
     summary();
   }
-  panel.oninput=()=>{ touched=true; summary(); changed(); };
+  panel.oninput=e=>{ touched=true; if (e.target===shelf) drawTier({shelf:shelf.value}); summary(); changed(); };
   load(entries);
-  return {load, memo:base=>[...base, ...selected(), note.value.trim() && NOTE_PREFIX+note.value.trim()].filter(Boolean).join("\n")};
+  return {load, memo:base=>[...base, ...selected(), target(), note.value.trim() && NOTE_PREFIX+note.value.trim()].filter(Boolean).join("\n")};
 }
 // 同一品でも別の棚や後から届いた依頼を一緒に完了扱いにしない。
 SCREENS.discontinue = async params => {
@@ -354,8 +399,8 @@ SCREENS.discontinue = async params => {
     if (e.kind!=="item") continue;
     const lines=memoLines(e), tags=PRODUCT_OPTIONS.filter(([tag])=>lines.includes(tag));
     if (!tags.length) continue;
-    const item=index.byCode.get(e.code);
-    rows.push({id:e.id,code:e.code,name:item?.name || e.code,jan:item?.jan || "",unit:item?.unit || "",total:view.byCode.get(e.code)?.total ?? 0,
+    const item=index.byCode.get(e.code), to=shelfTarget(lines);
+    rows.push({id:e.id,shelfNow:item?.shelf || "",tierNow:item?.tier || "",to,onlyShelf:tags.some(t=>t[0]===SHELF_REQUEST),code:e.code,name:item?.name || e.code,jan:item?.jan || "",unit:item?.unit || "",total:view.byCode.get(e.code)?.total ?? 0,
       place:C.placeLabel(C.location(e.place,e.tier)),user:users[e.userId] || e.userId,labels:tags.map(t=>t[1]).join("／"),
       note:[...entryMemos(e),productNotes(lines)].filter(Boolean).join("／"),discontinued:requestsDiscontinue(e)});
   }
@@ -371,25 +416,28 @@ SCREENS.discontinue = async params => {
   }
   const state=r=>!done ? "未取得" : done[r.id] ? "対応済み" : "未対応";
   function draw() {
-    const shown=rows.filter(r=>(!params.onlyOpen || !done || !done[r.id]) && (!params.onlyOld || r.discontinued));
+    const shown=rows.filter(r=>(!params.onlyOpen || !done || !done[r.id]) && (!params.onlyOld || r.discontinued) && (!params.onlyShelf || r.onlyShelf));
     host.innerHTML=`<div class="card"><h2>${esc(session.name)}</h2><p>${new Set(rows.map(r=>r.code)).size}品・${rows.length}件
       ${done ? '（未対応 '+rows.filter(r=>!done[r.id]).length+'件）':''}</p>
       <p class="muted">販売管理の商品情報は別途修正してください。数量は全棚の合計です。同じ商品の数量は重複して足さないでください。</p>
       ${admin && rows.length && !done ? '<p>対応状況を取得できませんでした。</p><button class="btn sec" data-act="retryRecords">再読込</button>':''}
       ${done ? `<label class="toggle"><input type="checkbox" id="openOnly" ${params.onlyOpen?'checked':''}>未対応のみ</label>`:''}
       <label class="toggle"><input type="checkbox" id="oldOnly" ${params.onlyOld?'checked':''}>廃番依頼のみ</label>
+      <label class="toggle"><input type="checkbox" id="shelfOnly" ${params.onlyShelf?'checked':''}>棚番の変更のみ</label>
       ${shown.length ? `<button class="btn sec" id="exportDiscontinue">表示中の依頼をCSV出力（${shown.length}件）</button>` : '<p>該当する依頼はありません。</p>'}</div>`+
       shown.map(r=>`<div class="card"><b>${esc(r.name)}</b><div class="muted">${esc(r.code)}　${esc(r.jan)}</div><p><b>${esc(r.labels)}</b></p>
+        ${r.to?`<p>棚番　${esc(r.shelfNow ? shelfText(r.shelfNow,r.tierNow) : "棚番なし")} → <b>${esc(shelfText(r.to.shelf,r.to.tier))}</b>${r.to.tier?"":"（段は未選択）"}</p>`:''}
         ${r.note?`<p>${esc(r.note)}</p>`:''}<p>全棚の実棚数　${num(r.total)} ${esc(r.unit)}</p>
         ${r.discontinued && r.total>0?'<p>現物があります。廃番変更前に取扱状況を確認してください。</p>':''}
         <div class="muted">${esc(r.place)}・${esc(r.user)}</div>
         ${done?`<button class="btn sec" data-resolve="${esc(r.id)}">${done[r.id]?'✓ 対応済み（未対応に戻す）':'未対応 → 対応済みにする'}</button>`:''}</div>`).join("");
     if (done) $("openOnly").onchange=e=>{params.onlyOpen=e.target.checked;draw();};
     $("oldOnly").onchange=e=>{params.onlyOld=e.target.checked;draw();};
+    $("shelfOnly").onchange=e=>{params.onlyShelf=e.target.checked;draw();};
     if (shown.length) $("exportDiscontinue").onclick=()=>{
       const safe=v=>typeof v==="string" && /^\s*[=+@-]/.test(v) ? "'"+v : v;
-      download(fileBase(session)+"_商品情報の修正依頼.csv",C.toCsv([["商品コード","JAN","商品名","全棚の実棚数","単位","修正内容","備考","場所","担当",...(admin?["対応状況"]:[])],
-        ...shown.map(r=>[r.code,r.jan,r.name,r.total,r.unit,r.labels,r.note,r.place,r.user,...(admin?[state(r)]:[])].map(safe))]));
+      download(fileBase(session)+"_商品情報の修正依頼.csv",C.toCsv([["商品コード","JAN","商品名","全棚の実棚数","単位","修正内容","備考","場所","担当",...(admin?["対応状況"]:[]),"今の棚","今の段","変更先の棚","変更先の段"],
+        ...shown.map(r=>[r.code,r.jan,r.name,r.total,r.unit,r.labels,r.note,r.place,r.user,...(admin?[state(r)]:[]),r.shelfNow,r.tierNow,r.to?.shelf || "",r.to?.tier || ""].map(safe))]));
     };
     host.querySelectorAll("[data-resolve]").forEach(btn=>btn.onclick=async()=>{
       const entryId=btn.dataset.resolve;
@@ -474,8 +522,8 @@ SCREENS.places = () => {
   if (isAdmin()) $("main").insertAdjacentHTML("beforeend", '<button class="btn sec" data-act="goStockSplit">ストックを数える人数を変える</button>');
 };
 // バーコードで読めない商品。JANの空欄のほか、桁数・チェック数字が合わない番号も読取では一致しない。
-const unreadable = i => !C.eanCheckOk(i.jan);
-const itemTags = i => (unreadable(i) ? `<span class="tag warn">${i.jan ? "バーコードで読めません" : "バーコードなし"}</span>` : "") +
+const unreadable = i => !C.eanCheckOk(i.reg?.jan || i.jan);
+const itemTags = i => (unreadable(i) ? `<span class="tag warn">${i.jan ? "バーコードで読めません" : "バーコードなし"}</span>` : "") + (i.reg ? '<span class="tag">JANを登録済み</span>' : "") +
   (i.discontinued ? '<span class="tag">廃番</span>' : "") + (unmanaged(i) ? '<span class="tag">在庫管理しない</span>' : "");
 // 商品マスターで在庫管理「しない」の商品。見つけて記録した後は、棚番がないことで見分ける
 // （販売管理は「しない」にすると棚番が消える。棚番なしを対象から外した部分棚卸しでは見分けられない）。
@@ -609,7 +657,7 @@ const homeElsewhere = (item, place) =>
 const homeAdvice = place => place === "" ? "まだ数えていない分だけ入れてください。" : `${C.placeLabel(place)}にある分だけ入れてください。`;
 
 // キー入力。置換対象を同じ場所・段だけに限定し、保存後の結果も表示する。
-openQty = (item, place, method, janRaw) => {
+openQty = (item, place, method, janRaw, janMethod) => {
   // 入力中のシートを別の商品で置き換えない。押した商品と保存する商品を必ず一致させる。
   if (!$("sheet").classList.contains("hidden")) return;
   const tier = EMP.tier(place), session = sid();
@@ -639,7 +687,7 @@ openQty = (item, place, method, janRaw) => {
     ${bookReference}
     <div class="qty-meta"><span>${method === "scan" ? "読取済み · " : ""}${esc(item.code)} · ${esc(locationLabel)} · ${esc(item.unit)}</span><button id="qtyHistory">登録履歴</button></div>
     ${needsDecision(item) ? `<p class="qty-preview">${itemTags(item)} ${item.review === "accepted" ? "管理者が「入力する」と決めた商品です。" : item.review === "excluded" ? "管理者が「入力しない」と決めた商品です。また見つけた数を残すと、管理者がもう一度確認します。" : item.inScope ? "廃番の商品です。" : "棚卸しの一覧にない商品です。販売管理へ入力するかは管理者が決めます。"}</p>` : ""}
-    <div id="employeeHere"></div>
+    <div id="employeeHere"></div><div id="janBox" class="hidden"></div>
     <div class="q-val" id="employeeValue" aria-live="polite">数量</div><div class="keys">${[1,2,3,4,5,6,7,8,9,0].map(n => `<button data-ekey="${n}">${n}</button>`).join("")}<button data-ekey="back" aria-label="1桁消す">⌫</button><button data-ekey="clear">消去</button></div>
     ${needsDecision(item) ? '<label class="memo-line">メモ<input type="text" id="itemMemo" maxlength="100" placeholder="任意。例：箱つぶれ、期限切れ" autocomplete="off"></label>' : ""}
     ${requestFields()}
@@ -647,7 +695,7 @@ openQty = (item, place, method, janRaw) => {
     <div class="qty-actions"><button class="btn sec" id="employeeCancel">やめる</button><button class="btn pri" id="employeeSave">数量を保存</button></div></section>`);
   const sheet = $("sheetBody").querySelector(".qty-entry");
   const isOpen = () => sheet.isConnected && !$("sheet").classList.contains("hidden");
-  const requests = bindRequests();
+  const requests = bindRequests(item);
   const drawHere = () => {
     $("employeeHere").innerHTML = ids.length ? `<p class="qty-preview">この場所に ${num(here?.qty ?? 0)} ${esc(item.unit)} 登録済み</p><div class="modes"><button data-emode="replace">数え直して変更</button><button data-emode="add">見つけた分を追加</button></div>` : "";
     $("employeeHere").querySelectorAll("[data-emode]").forEach(b => {
@@ -684,7 +732,7 @@ openQty = (item, place, method, janRaw) => {
     $("employeeSave").textContent = st.saving ? "保存中…" : "数量を保存";
     if (st.saving) $("employeeSave").setAttribute("aria-busy","true");
     else $("employeeSave").removeAttribute("aria-busy");
-    $("sheetBody").querySelectorAll("[data-ekey],[data-emode],#employeeCancel,#qtyHistory,.product-options input,#itemMemo")
+    $("sheetBody").querySelectorAll("[data-ekey],[data-emode],#employeeCancel,#qtyHistory,#janBox button,.product-options input,#itemMemo")
       .forEach(control => { control.disabled = st.saving; });
     const q = Number(st.value);
     $("employeePreview").textContent = !st.mode
@@ -713,6 +761,7 @@ openQty = (item, place, method, janRaw) => {
     );
   drawHere();
   update();
+  JanReg.mount($("janBox"), item.code, place, janRaw ? { raw: janRaw, method: janMethod } : null, () => { if (!st.saving && refresh()) toast(changed); });
   const changed = "この商品の登録が更新されました。登録済みの数を見て、追加か数え直しかを確認してください。";
   $("employeeCancel").onclick = closeSheet;
   $("employeeSave").onclick = async () => {
@@ -804,7 +853,7 @@ openUnknown = async (raw, place, method) => {
   $("uSearch").onclick = () => {
     $("sheet").classList.add("hidden");
     scan.close();
-    go("search", { place, tier, janRaw: raw });
+    go("search", { place, tier, janRaw: raw, janMethod: method });
   };
   const old = $("uSave").onclick;
   $("uSave").onclick = () => {
@@ -1013,6 +1062,8 @@ function scannerStatus() {
   if (scan.camera === "starting") return ["pause", "カメラを準備しています", "許可を求められたらカメラの使用を許可してください。"];
   if (scan.camera === "error") return ["error", "カメラを使えません", location ? "閉じて棚画面の段ボタンで選べます。" : "下の「JANを手入力」、または棚画面の商品一覧から続けられます。"];
   if (location) return ["ready", "棚札QRを探しています", "棚札のQRを枠に合わせてください。"];
+  if (scan.mode === "register") return scan.multiple ? ["pause", "複数のバーコードが見えています", "登録する商品のバーコード1本だけを枠に入れてください。"]
+    : ["ready", "登録するバーコードを読んでいます", "商品のバーコードを枠に入れて、少し止めてください。数量には入りません。"];
   if (EMP.busy) return ["pause", "処理中", "読取内容を端末に記録しています。"];
   if (scan.mode === "trial") {
     const t = scan.trial;
@@ -1039,17 +1090,17 @@ function scannerStatus() {
 function renderScanner() {
   if (!scan.active) return;
   renderSaveReceipt();
-  const location = scan.mode === "location";
+  const location = scan.mode === "location", register = scan.mode === "register";
   const tally = scan.mode === "tally";
   const [state, title, hint] = scannerStatus();
   $("scanner").classList.toggle("tally", tally);
-  $("scanModes").classList.toggle("hidden", location);
+  $("scanModes").classList.toggle("hidden", location || register);
   const trial = scan.mode === "trial";
   $("scanManual").classList.toggle("hidden", location || trial);
-  $("scanSearch").classList.toggle("hidden", location || trial);
-  $("scanPlace").classList.toggle("hidden", location || trial);
+  $("scanSearch").classList.toggle("hidden", location || trial || register);
+  $("scanPlace").classList.toggle("hidden", location || trial || register);
   $("scanClose").disabled = EMP.busy;
-  $("scanLabel").textContent = C.placeLabel(C.location(scan.place, scan.tier)) + (location ? " · 棚札QR" : " · 商品読取");
+  $("scanLabel").textContent = register ? "JANを登録 · " + scan.register?.name : C.placeLabel(C.location(scan.place, scan.tier)) + (location ? " · 棚札QR" : " · 商品読取");
   $("scanState").textContent = title;
   $("scanStatus").dataset.state = state;
   $("scanInstruction").textContent = hint;
@@ -1168,7 +1219,7 @@ $("scanSearch").onclick = async () => {
 };
 $("scanClose").onclick = () => {
   if (EMP.busy || scan.inspecting) return;
-  const n = scan.mode === "location" ? 0 : EMP.draft?.ops.length;
+  const n = ["location", "register"].includes(scan.mode) ? 0 : EMP.draft?.ops.length;
   scan.close();
   if (n) toast(n + "個の未保存分を端末に残しました。同じ場所で読取を開くと再開できます。");
 };
@@ -1211,6 +1262,7 @@ $("scanManual").onclick = () => {
   scan.paused = true;
   renderScanner();
   openManualJan(scan.place, code => {
+    if (scan.mode === "register") return JanReg.decoded(code, true);
     if (scan.mode === "tally") {
       scan.paused = false;
       scan.onDecode(code, true);
@@ -1218,6 +1270,7 @@ $("scanManual").onclick = () => {
   });
 };
 scan.onMiss = function () {
+  if (this.mode === "register") return JanReg.missed();
   if (!this.active || this.mode === "location" || this.inspecting || this.userPaused || EMP.busy) return;
   const now = performance.now();
   if (this.mode === "key" && this.lastQuantityJan && !this.paused) {
@@ -1239,6 +1292,7 @@ async function persistDraft(d) {
   scheduleSync();
 }
 scan.onDecode = async function (text, manual = false) {
+  if (this.mode === "register") return JanReg.decoded(text, false);
   if (this.mode === "location") {
     if (this.paused || !this.active) return;
     this.paused = true;
@@ -1383,6 +1437,7 @@ scan.resume = function () {
 scan.close = function () {
   this.paused = true;
   originalScanClose();
+  this.register?.resolve(null);  // JANの読み取りを途中で閉じたら、数量の入力画面へ戻る
 };
 async function saveTally() {
   if (EMP.busy) return false;
@@ -1626,7 +1681,7 @@ Object.assign(ACT, {
       ${a.submitted ? "<p>修正するとこの棚は作業中に戻ります。確認後に再提出してください。</p>" : ""}
       <div class="qty-actions"><button type="button" class="btn sec" id="cancelCorrection">やめる</button><button class="btn pri" id="submitCorrection">修正を保存</button></div></form>`);
     const field = $("correctQty"), save = $("submitCorrection");
-    const requests=e.kind==="item" ? bindRequests([e],()=>update()) : null;
+    const requests=e.kind==="item" ? bindRequests(item,[e],()=>update()) : null;
     const editedMemo=()=>requests ? requests.memo(baseLines(e)) : e.memo;
     const update = () => {
       const valid = /^[0-9]{1,5}$/.test(field.value);
@@ -1717,7 +1772,7 @@ Object.assign(ACT, {
   },
   pickSearch: (d) => {
     const i = S.index.byCode.get(d.code);
-    if (i) return openQty(i, d.place, "search", cur().params.janRaw);
+    if (i) return openQty(i, d.place, "search", cur().params.janRaw, cur().params.janMethod);
   },
   employeeScan: (d) => scan.open(d.place),
   scan: (d) => scan.open(d.place),

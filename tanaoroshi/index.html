@@ -7,7 +7,7 @@
 <meta name="robots" content="noindex">
 <title>棚卸し</title>
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" integrity="sha384-c9d8RFSL+u3exBOJ4Yp3HUJXS4znl9f+z66d1y54ig+ea249SpqR+w1wyvXz/lk+" crossorigin="anonymous" defer></script>
-<script src="core.js?rev=3a0ac6d8b30b"></script>
+<script src="core.js?rev=4d0dfd72b208"></script>
 <style>
   :root {
     --primary: #C9A96E; --primary-dark: #A87C3E; --header-bg: #1C1C1E;
@@ -124,6 +124,9 @@
   .product-options .choices label { display:flex; align-items:center; gap:4px; font-size:14px; min-height:44px; background:#f3f6f7; border-radius:8px; padding:4px; }
   .product-options .choices label:has(:checked) { background:#d4f4e7; color:#075444; font-weight:bold; }
   .product-options input[type=checkbox] { flex:none; margin:0; width:20px; height:20px; }
+  .shelf-request p { margin:2px 0; font-size:14px; }
+  .product-options .shelf-request .choices label { display:block; }
+  .shelf-request select { width:100%; min-height:44px; font-size:16px; margin-top:2px; }
   .product-options input[type=text] { width:100%; font-size:16px; margin:0; }
   .request-check input { width: 20px; height: 20px; }
   .qty-entry .memo-line { display: flex; gap: 8px; align-items: center; font-size: 14px; white-space: nowrap; }
@@ -157,7 +160,7 @@
   .scanner { position: fixed; inset: 0; z-index: 50; background: #101312; color: #fff; display: flex; flex-direction: column; overflow-y: auto; }
   .scan-top { flex: none; padding: calc(10px + env(safe-area-inset-top)) 14px 10px; font-weight: 700; display: flex; gap: 10px; justify-content: space-between; align-items: center; }
   #scanSound { margin-left: auto; font-size: 14px; padding: 8px; flex-shrink: 0; }
-  .scan-top button { background: none; border: 1px solid #555; color: #fff; border-radius: 10px; padding: 8px 14px; }
+  .scan-top button { flex-shrink: 0; white-space: nowrap; background: none; border: 1px solid #555; color: #fff; border-radius: 10px; padding: 8px 14px; }
   #scanBox { flex: 1 0 140px; min-height: 140px; position: relative; overflow: hidden; background: #202622; }
   .scanner.tally #scanBox { flex-basis: 120px; min-height: 120px; }
   #scanBox video { width: 100% !important; height: 100% !important; object-fit: cover; }
@@ -192,6 +195,10 @@
   .scan-tools:has(button:not(.hidden)) { min-height: 50px; }
   .scan-tools button { flex: 1; min-height: 44px; border-radius: 9px; border: 0; background: #2C2C2E; color: #fff; font: inherit; font-size: 14px; }
   .scan-tools button.on { background: #e4ca97; color: #1c1c1e; }
+  /* JANが空欄の商品にだけ出る登録欄。数量の入力より目立たせない。 */
+  #janBox .btn { min-height: 44px; margin: 0; padding: 6px; font-size: 15px; }
+  .jan-done { margin: -4px 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; }
+  .jan-done button { flex: none; min-height: 38px; padding: 4px 14px; border: 1px solid #aab3ab; border-radius: 9px; background: #fff; color: #24382d; font: inherit; }
   .work-stage + .work-stage { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
   .tier-options { display: flex; flex-wrap: wrap; gap: 6px; }
   .tier-options button, .tier-qr { border: 1px solid #aab3ab; border-radius: 8px; background: white; color: #24382d; font: inherit; min-height: 40px; padding: 5px 10px; }
@@ -321,7 +328,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.21.0';
+const APP_VERSION = 'v0.23.0';
 // 練習モード（?practice=1）。端末内の別の保存場所だけで動き、数量・担当・提出をサーバーへ送らない（practice.js）。
 const PRACTICE = new URLSearchParams(location.search).get('practice') === '1';
 if (PRACTICE) document.body.classList.add('practice');
@@ -661,7 +668,7 @@ async function sendMetrics() {
 function parseShelves(rows) {
   return (rows || []).map(r => ({ shelf: r[0], inScope: !!r[1], sort: r[2], status: r[3], doneAt: r[4], doneBy: r[5], count: Number(r[6] || 0) }));
 }
-function rebuildView() { S.view = C.computeView(S.server, viewOps()); }
+function rebuildView() { C.setRegisteredJans(S.index, S.employee.jans); S.view = C.computeView(S.server, viewOps()); }
 
 async function loadWhoami() {
   const r = await rpc('st_whoami', {});
@@ -1230,7 +1237,7 @@ SCREENS.report = async (params) => {
   const live = r.session.status === 'counting' && sid() === r.session.sessionId;
   const sum = r.summary;
   let h = `<div class="card"><h2>${esc(r.session.name)}</h2><div class="muted">${esc(statusText(r.session.status))}・対象 ${num(sum.inScopeItems)} 品・未 ${num(sum.uncountedItems)} 品・完了 ${sum.shelvesDone}／${sum.shelves} 棚</div></div>
-    ${!PRACTICE && isAdmin() ? `<button class="btn dark" data-act="openSales" data-id="${esc(r.session.sessionId)}">販売管理用の出力</button>` : ''}
+    ${!PRACTICE && isAdmin() ? `<button class="btn dark" data-act="openSales" data-id="${esc(r.session.sessionId)}">販売管理用の出力</button><button class="btn sec" data-act="openJanList">登録したJANの一覧</button>` : ''}
     <button class="btn sec" data-act="discontinueList" data-id="${esc(r.session.sessionId)}">商品情報の修正依頼一覧</button>
     <button class="btn sec" data-act="foundList" data-id="${esc(r.session.sessionId)}">廃番・管理外の発見品</button>
     <div class="tabs"><button class="${tab === 'progress' ? 'on' : ''}" data-act="repTab" data-tab="progress">進捗</button>
@@ -2123,8 +2130,9 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => { if (timersStarted) {flush(); scheduleSync(); checkStart();} });
 window.addEventListener('beforeunload', e => { if (myOps().length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
-<script src="employee.js?rev=79917f4fbd04"></script>
-<script src="practice.js?rev=9216015c5030"></script>
+<script src="employee.js?rev=96d61cf628de"></script>
+<script src="jan.js?rev=884de4151419"></script>
+<script src="practice.js?rev=ab5c955b5d80"></script>
 <script src="sales_files.js?rev=c38c100670f1"></script>
 <script src="sales.js?rev=d48b9bf55060"></script>
 <script>startSingleTab();</script>

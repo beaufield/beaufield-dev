@@ -70,7 +70,7 @@ const Practice = (() => {
   const session = () => ({ sessionId: db.sessionId, name: '練習', status: 'counting', baseIngestedAt: null, stockZones: 2, requireHome: true,
     stockCheckedAt: stockDone() ? db.createdAt : null, createdAt: db.createdAt });
   const employee = () => ({ assignments: Object.entries(db.assignments).map(([place, a]) => ({ place, userId: me.userId, name: me.name, ...a })),
-    reviews: [], conflicts: [], recounts: [], users: [], sync: [] });
+    reviews: [], conflicts: [], recounts: [], users: [], sync: [], jans: db.jans || [] });
   const view = () => C.computeView(new Map(Object.entries(db.entries)), []);
   const toRow = e => [e.id, e.seq, e.kind, e.code, e.janRaw, e.place, e.mode, e.qty, e.inputMethod, e.userId, e.clientAt, e.voided,
     e.voidReason, e.voidedBy, e.stateSeq, e.memo, e.tier, e.clientAt];
@@ -123,7 +123,20 @@ const Practice = (() => {
     reopen(e.place);
     return reply();
   }
+  // JANの登録も端末の中だけ。本番の登録とは混ざらない。
+  function janRegister(p) {
+    const item = items().byCode.get(p.code), key = C.janKey(p.jan), jans = db.jans ??= [];
+    if (!item) return fail('ITEM_UNKNOWN');
+    if (!C.eanCheckOk(p.jan)) return fail('JAN_INVALID');
+    if (item.jan.trim()) return fail('JAN_EXISTS');
+    const other = items().byJan.get(key)?.[0] || items().byCode.get(jans.find(j => j[0] !== p.code && C.janKey(j[1]) === key)?.[0]);
+    if (other) return { ...fail('JAN_TAKEN'), owner: { code: other.code, name: other.name } };
+    db.jans = [...jans.filter(j => j[0] !== p.code), [p.code, C.digits(p.jan), p.id, me.userId, me.name]];
+    return reply({ jans: db.jans });
+  }
   function work(p) {
+    if (p.action === 'janRegister') return janRegister(p);
+    if (p.action === 'janCancel') { db.jans = (db.jans || []).filter(j => j[2] !== p.id); return reply({ jans: db.jans }); }
     if (p.action === 'correctEntry') return correct(p);
     const place = p.place, a = db.assignments[place];
     if (p.action === 'claim' || p.action === 'resumeOwn') {

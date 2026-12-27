@@ -52,6 +52,7 @@
     const list = [];
     const byCode = new Map();
     const byJan = new Map();
+    const byShelf = new Map();
     rows.forEach((r, i) => {
       const it = {
         code: r[0], jan: r[1], janKey: r[2], name: r[3], kana: r[4], unit: r[5], shelf: r[6], tier: r[7],
@@ -61,12 +62,36 @@
       it.searchKey = normSearch(it.name + ' ' + it.kana + ' ' + it.code + ' ' + it.jan);
       list.push(it);
       byCode.set(it.code, it);
+      // 商品の写しを更新するたびに作り直す。棚番なし（空文字）も進捗の対象。
+      if (it.inScope) {
+        if (!byShelf.has(it.shelf)) byShelf.set(it.shelf, []);
+        byShelf.get(it.shelf).push(it);
+      }
       if (it.janKey) {
         if (!byJan.has(it.janKey)) byJan.set(it.janKey, []);
         byJan.get(it.janKey).push(it);
       }
     });
-    return { list, byCode, byJan };
+    return { list, byCode, byJan, byShelf };
+  }
+
+  // 棚卸し中に登録されたJAN [商品コード, JAN, 登録番号, 登録者ID, 登録者名] を照合表に重ねる。商品の写し（jan）は書き換えない。
+  // 開始時のマスターにJANがある商品には重ねない。取り消された分は照合表から外す。
+  function setRegisteredJans(index, jans) {
+    if (!index) return;
+    for (const it of index.registered || []) {
+      const key = janKey(it.reg.jan), rest = (index.byJan.get(key) || []).filter(x => x !== it);
+      if (rest.length) index.byJan.set(key, rest); else index.byJan.delete(key);
+      it.reg = null;
+    }
+    index.registered = [];
+    for (const [code, jan, id, by, name] of jans || []) {
+      const it = index.byCode.get(code), key = janKey(jan);
+      if (!it || String(it.jan || '').trim() || !key) continue;
+      it.reg = { jan, id, by, name };
+      index.byJan.set(key, [...(index.byJan.get(key) || []), it]);
+      index.registered.push(it);
+    }
   }
 
   // 読み取った（入力した）JANの照合（§10.3）。結果: {kind:'one'|'many'|'outside'|'none', items}
@@ -166,7 +191,8 @@
   // 棚ごとの進捗 {total, counted}
   function shelfProgress(index, view, shelf) {
     let total = 0, counted = 0;
-    for (const it of index.list) {
+    const items = index.byShelf ? (index.byShelf.get(shelf) || []) : index.list;
+    for (const it of items) {
       if (it.shelf !== shelf || !it.inScope) continue;
       total++;
       if (isCounted(it, view, shelf === '' || it.review === 'accepted' ? undefined : shelf)) counted++;
@@ -383,7 +409,7 @@
   }
 
   return {
-    frameMoved, sceneShift, TallyGate, STOCK, zones, isStock, checked, pendingHere, location, groupIds, digits, janKey, eanCheckOk, normSearch, buildItems, lookupJan, searchItems, entryFromRow,
+    frameMoved, sceneShift, TallyGate, STOCK, zones, isStock, checked, pendingHere, location, groupIds, digits, janKey, eanCheckOk, normSearch, buildItems, setRegisteredJans, lookupJan, searchItems, entryFromRow,
     computeView, isCounted, shelfProgress, needsDiffCheck, toCsv, uuid, shelfLabel, placeLabel, fmtJst, jstDate,
   };
 });
