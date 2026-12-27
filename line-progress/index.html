@@ -704,7 +704,7 @@ footer {
 // SESSION_INVALID しか返らないためここに書く分には問題ない。
 const GAS_URL     = 'https://script.google.com/macros/s/AKfycbxJiASlhlwa8pVPpVOTRz18wN8IRru6xg7xD5Q9ysggP_LvwzXKCucHumEYA6O148BK/exec';
 const PORTAL_URL  = 'https://beaufield.github.io/beaufield-dev/';
-const APP_VERSION = '1.4.2';
+const APP_VERSION = 'v1.4.3';
 // Phase 3で実データ接続に切替済み（2026-08-11）。ローカルでモックに戻したいときだけ true にする。
 const USE_MOCK    = false;
 // 🆕 営業担当タグの色分け（GAS側 SALES_REP_TAGS の順に割り当て。「未設定」は常にグレー固定）
@@ -718,7 +718,7 @@ let currentQuery = '';
 let loading = false;
 
 document.getElementById('footerText').textContent =
-  'LINE Harness友だち登録進捗ダッシュボード v' + APP_VERSION + ' | Beaufield（社内限定）';
+  'LINE Harness友だち登録進捗ダッシュボード ' + APP_VERSION + ' | Beaufield（社内限定）';
 
 // ============================================================
 // 初期化・認証チェック
@@ -819,7 +819,7 @@ function loadData(isManualRefresh, isRetry) {
         loadData(false, true);
         return;
       }
-      showState(null, '取得に失敗しました。更新ボタンを押してください。' + (err.message ? '（' + err.message + '）' : ''));
+      showState(null, 'データを取得できませんでした。通信状況を確認して「再読み込み」を押してください。' + (err.message ? '（' + err.message + '）' : ''));
     });
 }
 

@@ -118,6 +118,8 @@ input[type="number"]:focus { border-color: #2a6acc; }
   background: #fff;
   margin-bottom: 12px;
 }
+.product-search-note { padding: 10px 14px; font-size: 14px; line-height: 1.55; color: #434b57; }
+.product-search-note button { display: block; margin-top: 8px; }
 .product-candidate-item {
   padding: 10px 14px;
   border-bottom: 1px solid #f0f0f0;
@@ -449,7 +451,13 @@ input[type="number"]:focus { border-color: #2a6acc; }
   border-radius: 24px;
   font-size: 14px;
   z-index: 9999;
-  white-space: nowrap;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  text-align: center;
+  line-height: 1.5;
   opacity: 0;
   transition: opacity 0.3s;
   pointer-events: none;
@@ -600,7 +608,7 @@ select:focus { border-color: #2a6acc; }
         </div>
       </div>
 
-      <div id="sh-product-candidates" class="product-candidates" style="display:none;"></div>
+      <div id="sh-product-candidates" aria-live="polite" class="product-candidates" style="display:none;"></div>
 
       <div class="field-row" style="margin-bottom:0;">
         <span class="field-label" style="font-size:13px;color:#888;">④登録方法</span>
@@ -691,7 +699,7 @@ select:focus { border-color: #2a6acc; }
         </div>
       </div>
 
-      <div id="rt-product-candidates" class="product-candidates" style="display:none;"></div>
+      <div id="rt-product-candidates" aria-live="polite" class="product-candidates" style="display:none;"></div>
 
       <div class="field-row" style="margin-bottom:0;">
         <span class="field-label" style="font-size:13px;color:#888;">④登録方法</span>
@@ -843,7 +851,7 @@ select:focus { border-color: #2a6acc; }
 </div>
 
 <!-- トースト -->
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status"></div>
 
 <!-- ローディング -->
 <div class="loading-overlay" id="loadingOverlay">
@@ -866,7 +874,7 @@ select:focus { border-color: #2a6acc; }
 const GAS_URL    = 'https://script.google.com/macros/s/AKfycbwwQVp9pRomDpUlb50CMkh6suHHCvu2gJnLkqnt-cftkudSQUWnFx13X60rh0hgINHKEw/exec';
 const PORTAL_URL = 'https://beaufield.github.io/beaufield-dev/';
 const SESSION_KEY = 'bf_session';
-const APP_VERSION = 'v2.19.2';
+const APP_VERSION = 'v2.19.3';
 document.getElementById('versionBar').textContent = 'HTML ' + APP_VERSION;
 document.getElementById('versionLabel').textContent = 'HTML ' + APP_VERSION;
 
@@ -879,6 +887,8 @@ var appState = {
   role:     '',
   token:    '',
   products: [],
+  productStatus: 'idle',
+  productIndex: null,
   shSelectedProduct: null,
   rtSelectedProduct: null,
   shSingleSerials: [],
@@ -1129,31 +1139,52 @@ function switchTab(tab) {
 // ============================================================
 var PM_CACHE_KEY = 'sa_product_master_cache';
 
+function validProductMaster(rows) {
+  return Array.isArray(rows) && rows.every(function(p) {
+    return p && typeof p.code === 'string' && p.code.trim() && typeof p.name === 'string';
+  });
+}
+
+function refreshProductSearch() {
+  // 通信を待つ間に入力された語でも、本人がタップするまでは確定しない。
+  ['sh', 'rt'].forEach(function(tab) {
+    if (document.getElementById(tab + '-product-search').value) filterProducts(tab, false);
+  });
+}
+
 async function loadProductMaster() {
-  try {
-    var raw = localStorage.getItem(PM_CACHE_KEY);
-    if (raw) {
-      var cached = JSON.parse(raw);
-      if (cached && cached.products) {
+  if (appState.productStatus === 'loading') return;
+  appState.productStatus = 'loading';
+  if (!appState.products.length) {
+    try {
+      var cached = JSON.parse(localStorage.getItem(PM_CACHE_KEY));
+      if (cached && validProductMaster(cached.products)) {
         appState.products = cached.products;
         buildMakerDropdown();
       }
-    }
-  } catch(e) {}
+    } catch(e) {}
+  }
+  refreshProductSearch();
 
   try {
     var res = await gasGet({ action: 'getProductMaster' });
-    if (res.success) {
-      appState.products = res.data;
-      buildMakerDropdown();
-      try {
-        localStorage.setItem(PM_CACHE_KEY, JSON.stringify({ products: res.data, savedAt: Date.now() }));
-      } catch(e) {}
-    } else {
-      showToast('商品マスタ読込失敗: ' + res.message, 'error');
+    if (!res || !res.success || !validProductMaster(res.data)) {
+      appState.productStatus = 'error';
+      showToast('商品一覧を取得できませんでした。通信状況を確認して再読み込みしてください。', 'error');
+      return;
     }
+    appState.products = res.data;
+    appState.productIndex = null;
+    appState.productStatus = 'ready';
+    buildMakerDropdown();
+    try {
+      localStorage.setItem(PM_CACHE_KEY, JSON.stringify({ products: res.data, savedAt: Date.now() }));
+    } catch(e) {}
   } catch(e) {
+    appState.productStatus = 'error';
     showToast('商品マスタ読込エラー: ' + _gasErrorMessage(e), 'error');
+  } finally {
+    refreshProductSearch();
   }
 }
 
@@ -1229,60 +1260,86 @@ function onSizeChange() {
 function normalizeText(str) {
   return String(str || '').normalize('NFKC').toLowerCase().replace(/[\s　]+/g, ' ').trim();
 }
-// スペース区切りAND部分一致
-function matchesQuery(text, queryNorm) {
-  var t = normalizeText(text);
-  var terms = queryNorm.split(' ').filter(Boolean);
-  return terms.length > 0 && terms.every(function(term) { return t.indexOf(term) >= 0; });
+// 配列が変わるたびに作り直す。JANとコードが別の商品で重なった場合も元の並び順を保つ。
+function getProductIndex() {
+  var index = appState.productIndex;
+  if (index && index.products === appState.products) return index;
+  var exact = new Map();
+  var rows = appState.products.map(function(p) {
+    var code = normalizeText(p.code), jan = normalizeText(p.jan);
+    if (jan && !exact.has(jan)) exact.set(jan, p);
+    if (code && !exact.has(code)) exact.set(code, p);
+    return { product: p, name: normalizeText(p.name), code: code, maker: normalizeText(p.maker) };
+  });
+  appState.productIndex = { products: appState.products, exact: exact, rows: rows };
+  return appState.productIndex;
 }
 
-function filterProducts(tab) {
-  var raw          = document.getElementById(tab + '-product-search').value;
-  var q            = normalizeText(raw);
+function matchesQuery(field, terms) {
+  return terms.every(function(term) { return field.indexOf(term) >= 0; });
+}
+
+function filterProducts(tab, autoSelect) {
+  var input = document.getElementById(tab + '-product-search');
+  var q = normalizeText(input.value);
   var candidatesEl = document.getElementById(tab + '-product-candidates');
+  candidatesEl.innerHTML = '';
+  candidatesEl.style.display = 'none';
+  if (!q) return;
 
-  if (!q) { candidatesEl.style.display = 'none'; return; }
-
-  // JAN or 商品コード完全一致 → 自動選択
-  var exact = appState.products.find(function(p) {
-    return normalizeText(p.jan) === q || normalizeText(p.code) === q;
-  });
-  if (exact) {
+  var index = getProductIndex();
+  var exact = index.exact.get(q);
+  var failed = appState.productStatus === 'error';
+  if (exact && autoSelect !== false && !failed) {
     selectProduct(tab, exact);
-    document.getElementById(tab + '-product-search').value = '';
-    candidatesEl.style.display = 'none';
+    input.value = '';
     return;
   }
 
-  // 商品名・商品コード・メーカーをAND部分一致で検索
-  var filtered = appState.products.filter(function(p) {
-    return matchesQuery(p.name, q) || matchesQuery(p.code, q) || matchesQuery(p.maker, q);
-  }).slice(0, 20);
+  // 複数語は同じ項目内で全語一致。JANは完全一致だけを対象とする。
+  var filtered = [];
+  if (exact) {
+    filtered.push(exact);
+  } else {
+    var terms = q.split(' ');
+    for (var i = 0; i < index.rows.length && filtered.length < 20; i++) {
+      var row = index.rows[i];
+      if (matchesQuery(row.name, terms) || matchesQuery(row.code, terms) || matchesQuery(row.maker, terms)) {
+        filtered.push(row.product);
+      }
+    }
+  }
 
-  if (filtered.length === 0) { candidatesEl.style.display = 'none'; return; }
-
-  candidatesEl.innerHTML = filtered.map(function(p) {
+  var notice = '';
+  if (failed) {
+    notice = !index.rows.length ? '商品一覧を取得できませんでした。通信状況を確認してください。'
+      : filtered.length ? '更新に失敗しました。前回の商品一覧を表示しています。'
+      : '更新に失敗しました。前回の商品一覧に該当する商品はありません。';
+  } else if (!filtered.length) {
+    if (appState.productStatus === 'loading') notice = '商品一覧を読み込んでいます。';
+    else if (!index.rows.length) notice = '商品が登録されていません。管理者に確認してください。';
+    else notice = '該当する商品がありません。商品名やメーカー名を短くしてお試しください。';
+  }
+  var message = notice ? '<div class="product-search-note">' + notice +
+    (failed ? '<button type="button" class="btn btn-primary" onclick="loadProductMaster()">再読み込み</button>' : '') +
+    '</div>' : '';
+  candidatesEl.innerHTML = message + filtered.map(function(p) {
     var sub = [p.code, p.maker].filter(Boolean).join(' / ');
     return '<div class="product-candidate-item" data-tab="' + esc(tab) + '" data-code="' + esc(p.code) + '">' +
       '<span class="prod-name">' + esc(p.name) + '</span>' +
-      (sub ? '<span style="font-size:11px;color:#aaa;margin-left:8px;">' + esc(sub) + '</span>' : '') +
+      (sub ? '<span style="font-size:11px;color:#666;margin-left:8px;">' + esc(sub) + '</span>' : '') +
     '</div>';
   }).join('');
-  candidatesEl.querySelectorAll('.product-candidate-item').forEach(function(el) {
+  candidatesEl.querySelectorAll('.product-candidate-item').forEach(function(el, i) {
     el.addEventListener('click', function() {
-      selectProductFromList(el.dataset.tab, el.dataset.code);
+      if (index.products !== appState.products) { filterProducts(tab, false); return; }
+      selectProduct(tab, filtered[i]);
+      input.value = '';
+      candidatesEl.innerHTML = '';
+      candidatesEl.style.display = 'none';
     });
   });
   candidatesEl.style.display = 'block';
-}
-
-function selectProductFromList(tab, code) {
-  var p = appState.products.find(function(x) { return x.code === code; });
-  if (p) {
-    selectProduct(tab, p);
-    document.getElementById(tab + '-product-search').value = '';
-    document.getElementById(tab + '-product-candidates').style.display = 'none';
-  }
 }
 
 function selectProduct(tab, product) {
@@ -2204,7 +2261,8 @@ function normalizeJan(val) {
 // janMatchは normalizeJan を使って比較
 function janMatch(dbVal, scanned) {
   if (!dbVal || !scanned) return false;
-  return normalizeJan(dbVal) === normalizeJan(scanned);
+  var jan = normalizeJan(dbVal);
+  return jan !== '' && jan === normalizeJan(scanned);
 }
 
 function playBeep() {

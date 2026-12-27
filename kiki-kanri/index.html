@@ -676,7 +676,7 @@
 
 <script>
 // ========== APP VERSION ==========
-const APP_VERSION = 'v1.19.5';
+const APP_VERSION = 'v1.19.6';
 const PORTAL_URL  = 'https://beaufield.github.io/beaufield-dev/';
 
 // ========== DATA STORE ==========
@@ -3259,8 +3259,15 @@ async function runMasterMutation_(kind, mode, payload, draftKey) {
 function addMaster_(kind) {
   if (registrationSaving) return;
   const form = MASTER_FORM[kind];
-  const name = document.getElementById(form.input).value.trim();
-  if (!name) return;
+  const input = document.getElementById(form.input);
+  const name = input.value.trim();
+  const error = document.getElementById('registration-error');
+  if (!name) {
+    error.textContent = kind === 'rep' ? '担当者の氏名を入力してください。' : 'メーカー名を入力してください。';
+    input.focus();
+    return;
+  }
+  error.textContent = '';
   const key = 'lending_master_add_' + JSON.stringify([currentUser.user_id, kind, name]);
   const pending = readTabDraft_(pendingMasterAdds, key) || {name, requestId:newRegistrationId_()};
   writeTabDraft_(pendingMasterAdds, key, pending);

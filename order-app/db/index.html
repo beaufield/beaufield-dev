@@ -1700,7 +1700,7 @@ button:not(:disabled):active,.btn:not(:disabled):active,.nav-item:active,.tab:ac
 /* ===================================================
    定数・設定
 =================================================== */
-const APP_VERSION    = 'v1.118.4-db';
+const APP_VERSION    = 'v1.118.5-db';
 const GAS_URL        = 'https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec';
 const PORTAL_URL     = 'https://beaufield.github.io/beaufield-dev/';
 const LS_MASTER          = 'bf_pm_v2'; // v2: makerCode(相手商品CD)追加
@@ -4206,6 +4206,7 @@ function switchTab(el, name) {
     document.getElementById('search-results').innerHTML = '';
     document.getElementById('search-results').classList.remove('show');
     setTimeout(() => document.getElementById('search-input').focus(), 100);
+    prepareProductSearch();
   }
 }
 
@@ -4337,33 +4338,69 @@ function janNfHandwrite() {
 /* ===================================================
    検索モード
 =================================================== */
+// 元の商品や保存用データに検索用の文字列を混ぜない。再取得した商品は別のキーになる。
+const productSearchFields = new WeakMap();
+const displayedProducts = new Map();
+function getProductSearchFields(p) {
+  let fields = productSearchFields.get(p);
+  if (!fields) {
+    fields = {
+      name: normalizeKana(p.name.toLowerCase()),
+      kana: normalizeKana(String(p.kana || '').toLowerCase()),
+      code: String(p.code ?? '').toLowerCase(),
+      jan: String(p.jan ?? '')
+    };
+    productSearchFields.set(p, fields);
+  }
+  return fields;
+}
+
+// 検索タブを開いたら空き時間に少しずつ準備。未対応端末や入力が先のときは検索時に作る。
+let searchPreparation = 0;
+function prepareProductSearch() {
+  if (typeof requestIdleCallback !== 'function') return;
+  const master = productMaster, generation = ++searchPreparation;
+  let next = 0;
+  function step(idle) {
+    if (generation !== searchPreparation || master !== productMaster || currentTab !== 'search') return;
+    const limit = Math.min(next + 250, master.length);
+    while (next < limit && idle.timeRemaining() > 1) {
+      const p = master[next++];
+      if (p.discontinued !== '廃番') getProductSearchFields(p);
+    }
+    if (next < master.length) requestIdleCallback(step);
+  }
+  requestIdleCallback(step);
+}
+
 function doSearch(kw) {
   const resultsEl = document.getElementById('search-results');
+  displayedProducts.clear();
   if (!kw.trim() || productMaster.length === 0) {
     resultsEl.innerHTML = ''; resultsEl.classList.remove('show'); return;
   }
-  const tokens = kw.trim().toLowerCase().split(/\s+/).filter(Boolean).map(t => normalizeKana(t));
-  const results = productMaster.filter(p => {
-    if (p.discontinued === '廃番') return false;
-    if (currentOrder.supplierCode && p.supplierCD !== currentOrder.supplierCode) return false;
-    const nm   = normalizeKana(p.name.toLowerCase());
-    const kana = normalizeKana((p.kana || '').toLowerCase());
-    const code = (p.code || '').toLowerCase();
-    const jan  = p.jan || '';
-    return tokens.every(token =>
-      nm.includes(token) || kana.includes(token) || code.includes(token) || jan.includes(token)
-    );
-  }).slice(0, 20);
+  const tokens = kw.trim().toLowerCase().split(/\s+/).map(normalizeKana);
+  const results = [];
+  for (let idx = 0; idx < productMaster.length && results.length < 20; idx++) {
+    const p = productMaster[idx];
+    if (p.discontinued === '廃番') continue;
+    if (currentOrder.supplierCode && p.supplierCD !== currentOrder.supplierCode) continue;
+    const { name, kana, code, jan } = getProductSearchFields(p);
+    if (tokens.every(t => name.includes(t) || kana.includes(t) || code.includes(t) || jan.includes(t))) {
+      results.push(idx);
+      displayedProducts.set(idx, p);
+    }
+  }
 
   if (results.length === 0) {
     resultsEl.innerHTML = '<div style="padding:12px;text-align:center;color:var(--text-light);font-size:14px">該当なし</div>';
     resultsEl.classList.add('show'); return;
   }
-  resultsEl.innerHTML = results.map(p => {
-    const idx = productMaster.indexOf(p);
+  resultsEl.innerHTML = results.map(idx => {
+    const p = productMaster[idx];
     return `<div class="search-item" onclick="selectProduct(${idx})">
       <div class="search-item-name">${escHtml(p.name)}</div>
-      <div class="search-item-sub">${p.code || '-'} | JAN: ${p.jan || '-'} | ${p.unit}</div>
+      <div class="search-item-sub">${escHtml(p.code ?? '-')} | JAN: ${escHtml(p.jan || '-')} | ${escHtml(p.unit)}</div>
     </div>`;
   }).join('');
   resultsEl.classList.add('show');
@@ -4371,6 +4408,14 @@ function doSearch(kw) {
 
 function selectProduct(idx) {
   const p = productMaster[idx];
+  // 検索からタップまでにマスターが入れ替わっても、同じ位置の別商品を開かない。
+  if (!p || p !== displayedProducts.get(idx) || p.discontinued === '廃番' ||
+      (currentOrder.supplierCode && p.supplierCD !== currentOrder.supplierCode)) {
+    doSearch(document.getElementById('search-input').value);
+    showToast('商品一覧または仕入先が変わりました。商品を選び直してください。', 'error');
+    return;
+  }
+  displayedProducts.clear();
   document.getElementById('search-results').classList.remove('show');
   document.getElementById('search-input').value = '';
   openQtyModal(p, false);
