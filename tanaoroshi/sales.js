@@ -113,6 +113,12 @@
         this.pendingIssue=null;
       }
       this.data=d; this.byCode=new Map(d.rows.map(r=>[r.code,r]));
+      this.corrected=[];this.adjustDraft=null;
+      for(const r of d.rows) if(r.previous?.own) {
+        r.log=d.adjustments?.[r.code]||[];
+        r.final=r.log.at(-1)?.total??r.previous.qty;
+        if(r.final!==r.previous.qty)this.corrected.push(r);
+      }
       this.shelves=d.shelves.map(s=>({...s,label:C.shelfLabel(s.place),rows:[]}));
       const found={label:'発見品',found:true,submitted:true,rows:[]};
       const homes=new Map(this.shelves.map(s=>[s.place,s]));
@@ -166,6 +172,7 @@
         body=this.shelfView();
         footer=button('preview','棚を選んでください','dark','',true);
       } else if(this.tab==='history')body=this.historyView();
+      else if(this.tab==='corrections')body=this.correctionsView();
       else {
         if(this.tab==='preview') {
           footer=button('tab','棚に戻る','sec','shelves')+button('issue','未出力分を発行','dark');
@@ -180,7 +187,9 @@
       setChrome('販売管理用の出力',footer ? `<div id="sxFooter">${footer}</div>` : '');
       $('main').innerHTML=`<div id="sales">${header}${nav}${empty}
         ${this.notice?`<div class="okbox" role="status">${esc(this.notice)}</div>`:''}
-        ${alerts.length?`<div class="warnbox">${esc(alerts.join(' '))}</div>`:''}${banner}${body}
+        ${alerts.length?`<div class="warnbox">${esc(alerts.join(' '))}</div>`:''}${banner}
+        ${d.adjustments&&d.batches.length&&this.tab!=='preview'&&this.tab!=='corrections'?
+          `<div class="card sx-line"><b>出力後の別枠　修正 ${this.corrected.length}品</b>${link('tab','別枠を確認','corrections')}</div>`:''}${body}
         <input type="file" hidden id="sxPrices" accept=".csv,text/csv">
         <input type="file" hidden id="sxArchive" accept=".zip,application/zip"></div>`;
       this.bind();this.renderItems();this.updateTotals();
@@ -226,6 +235,7 @@
       }
     }
     scopeRows() {
+      if(this.tab==='corrections')return this.data.rows.filter(r=>r.previous?.own && r.log.length);
       if(this.tab==='preview')return this.candidates();
       if(this.batchFilter)return this.data.rows.filter(r=>r.previous?.id===this.batchFilter.id);
       return this.data.rows;
@@ -289,11 +299,65 @@
       return `<div class="sx-item" data-product="${esc(r.code)}">
         <div class="sx-line"><span class="sx-code">${esc(r.code)}　${esc(label(r))}</span>${status[r.state]}</div>
         <b>${esc(r.name)}</b>${change}
-        <div class="sx-text">合計 <b>${esc(amount(r))}</b>　評価単価 ${esc(F.money(r.price))}</div>
+        <div class="sx-text">${x?.own?'元の集計':'合計'} <b>${esc(amount(r))}</b>　評価単価 ${esc(F.money(r.price))}</div>
         ${places?`<div class="muted">${esc(places)}</div>`:''}
         ${checks.length?`<div class="sx-meta">${flag(checks.join('・'),'caution')}</div>`:''}
         ${why.length?`<div class="sx-meta sx-warn">${esc(why.join('・'))}</div>`:''}
-        ${previous}${action}</div>`;
+        ${previous}${this.data.adjustments&&x?.own&&!preview ? this.correctionDetail(r) : ''}${action}</div>`;
+    }
+    correctionDetail(r){
+      const log=r.log.map(a=>`<li>${esc(C.fmtJst(a.at))}　${esc(S.users[a.by]||a.by)}
+        ${a.kind==='add'?esc(C.placeLabel(C.location(a.place,a.tier)))+' ＋'+esc(amount(r,a.qty)):'管理者が合計を調整'} → ${esc(amount(r,a.total))}</li>`).join('');
+      return `<div class="sx-text">
+        ${log?`<div class="sx-warn"><b>出力時 → 最終合計　${esc(amount(r,r.previous.qty))} → ${esc(amount(r,r.final))}</b>　${r.final===r.previous.qty?'変更なし・対象外':'修正対象'}</div>
+        <details><summary>別枠の履歴 ${r.log.length}件</summary><ul>${log}</ul></details>`:'出力済み・固定'}
+        ${this.readonly?'':link('adjust','最終合計を調整',r.code)}</div>`;
+    }
+    correctionsView(){
+      const n=this.corrected.length;
+      return `<div class="card"><h2>出力後の別枠</h2>
+        <p>発行時の数量は固定です。必要な商品は最終合計を調整します。</p>
+        ${link('tab','出力済みから探す','items')}
+        <div class="sx-total">修正対象 ${num(n)}品</div>
+        <p class="sx-text">全員の提出・同期後に出力します。販売管理で元の登録を照会し、該当品を最終合計に訂正してください。</p>
+        ${button('exportCorrections','修正商品だけをCSV出力','dark','',!n||this.readonly||this.data.barriers.length>0)}
+        </div>`+this.scopeRows().map(r=>this.itemCard(r,false)).join('');
+    }
+    async adjust(r){
+      const value=await ask('最終合計を調整',r.code+' '+r.name+'\n出力済み '+amount(r,r.previous.qty)+' ／ 現在の合計 '+amount(r,r.final)+'\n全ての棚とストックを合わせた数を入力してください。元の記録は変わりません。',
+        [{key:'yes',label:'合計を確認',cls:'pri'},{key:'no',label:'やめる'}],{placeholder:'修正後の合計（0～99999）',value:this.adjustDraft?.code===r.code?this.adjustDraft.value:''});
+      if(value.key!=='yes'){this.adjustDraft=null;return;}
+      this.adjustDraft={code:r.code,value:value.value};
+      const raw=(value.value||'').trim().normalize('NFKC');
+      if(!/^\d{1,5}$/.test(raw))throw new Error('合計は0～99999の整数で入力してください。');
+      const qty=Number(raw);
+      if(qty===r.final)throw new Error('現在の合計と同じです。変更はありません。');
+      if(!await confirmYes(r.name,amount(r,r.final)+' → '+amount(r,qty)+(qty===r.previous.qty?'　修正出力から外れます。':''),'この合計で保存'))return;
+      await this.readyHere();
+      await this.call('salesAdjust',{batchId:r.previous.id,code:r.code,qty,revision:r.log.length,confirmed:true});
+      this.tab='corrections';
+      this.notice=r.name+' の最終合計を '+amount(r,qty)+' に調整しました。';
+      await this.load();if(this.active())window.scrollTo(0,0);
+    }
+    async exportCorrections(){
+      const rows=this.corrected;
+      if(!rows.length)return;
+      if(!await confirmYes('修正商品 '+num(rows.length)+'品',this.data.date+'　全員の計数・提出と同期が終わり、最終合計を確認しましたか？\n通常のZIPに含まれる商品の訂正専用です。追加で入力しないでください。','修正CSVを保存'))return;
+      await this.readyHere();
+      const expected=rows.map(r=>[r.code,r.previous.id,r.log.length,r.final]);
+      const data=await this.call('salesCorrections',{expected,confirmed:true}).catch(e=>{
+        if(e.message===errors.SALES_STALE)throw new Error('別枠の棚が未提出か、保留・同期・数量のいずれかが変わりました。「最新にする」で確認してください。');
+        throw e;
+      });
+      if(!this.active())return;
+      if(data.date!==this.data.date || JSON.stringify(data.lines)!==JSON.stringify(rows.map(r=>[r.code,r.final,r.previous.price])))
+        throw new Error('確認した内容と違います。最新にして見直してください。');
+      const filename='棚卸修正_'+data.date.replaceAll('-','')+'_'+this.id.slice(0,8)+'_'+Date.now()+'.csv';
+      const a=document.createElement('a'),url=URL.createObjectURL(new Blob([F.quantityCSV(data.lines)],{type:'text/csv;charset=utf-8'}));
+      a.href=url;a.download=filename;document.body.appendChild(a);
+      try{a.click();}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
+      this.notice=`修正 ${rows.length}品の保存を開始しました。別枠が変わったら再度出力し、最新のCSVだけを使ってください。 ${filename}`;
+      this.draw(true);
     }
     historyView(){
       const batches=this.data.batches;
@@ -311,7 +375,7 @@
           ${withdrawn?`<p class="muted">無効にした理由　${esc(b.last?.reason)}</p>`:invalid?`<div class="warnbox">${b.invalid}品を再確認してください。この回のファイルは使用を止めてください。</div>`:''}
           ${!withdrawn?link('batchItems','商品の内訳を見る',b.id):''}
           ${enabled?button('save','ZIPを保存','dark sm',b.id)+button('check','ZIPを照合して入力準備','sec sm',b.id):''}
-          ${b.stage==='issued'?`<details><summary>全品が未入力で、旧版を回収した場合</summary>${button('withdraw','この発行を無効にする','danger sm',b.id)}</details>`:''}
+          ${b.stage==='issued'&&this.data.rows.some(r=>r.previous?.id===b.id&&r.log?.length)?'<p class="muted">別枠に履歴があるため無効化できません。</p>':b.stage==='issued'?`<details><summary>全品が未入力で、旧版を回収した場合</summary>${button('withdraw','この発行を無効にする','danger sm',b.id)}</details>`:''}
           ${next&&!invalid?button(next[0],next[1],'sec sm',b.id):''}
           ${!withdrawn&&b.last?`<div class="muted">記録　${esc(C.fmtJst(b.last.at,true))}　${esc(b.last.by)}</div>`:''}
         </div>`;
@@ -329,7 +393,9 @@
         const {sales:action,ref}=el.dataset;
         const batch=this.data?.batches.find(b=>b.id===ref);
         switch(action) {
-          case 'tab': this.setTab(ref);return;
+          case 'tab': this.setTab(ref,this.tab==='corrections'&&ref==='items'?'issued':'all');return;
+          case 'adjust':return this.run(el,'確認中…',()=>this.adjust(this.byCode.get(ref)));
+          case 'exportCorrections':return this.run(el,'照合中…',()=>this.exportCorrections());
           case 'changed': this.setTab('items','changed');return;
           case 'batchItems': this.batchFilter=batch;this.tab='items';this.page=1;this.query='';this.filter='all';this.notice='';this.error='';this.draw(true);return;
           case 'filter': this.filter=ref;this.page=1;this.draw();return;
@@ -416,7 +482,7 @@
       if(!rows.length)return;
       if(this.pendingIssue)throw new Error('前の発行結果を「最新にする」で確認してください。');
       const totals=F.totals(rows.map(saleRow));
-      const msg=`${d.date}　${num(totals.count)}品\n数量 ${num(totals.quantity)}　評価額 ${F.money(totals.valuation)}\n${[...new Set(rows.map(label))].join('、')}${rows.length===1 ? '\n'+rows[0].code+' '+rows[0].name:''}\n\n全保管場所の合計と単価を確認し、未送信や未反映の入出荷がないことを担当者に確認してください。\n\n発行履歴に残り、次回の通常出力から外れます。販売管理への入力は行いません。`;
+      const msg=`${d.date}　${num(totals.count)}品\n数量 ${num(totals.quantity)}　評価額 ${F.money(totals.valuation)}\n${[...new Set(rows.map(label))].join('、')}${rows.length===1 ? '\n'+rows[0].code+' '+rows[0].name:''}\n\n全保管場所の合計と単価を確認し、未送信や未反映の入出荷がないことを担当者に確認してください。\n\n発行すると元の数量が固定され、以後の追加は別枠になります。次回の通常出力から外れます。販売管理への入力は行いません。`;
       if(!await confirmYes('未出力分を発行しますか？',msg,'確認して発行'))return;
       await this.readyHere();
       const lines=rows.map(r=>({code:r.code,tag:r.tag,checked:r.state==='review'}));

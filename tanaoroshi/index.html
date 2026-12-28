@@ -334,7 +334,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.26.0';
+const APP_VERSION = 'v0.27.0';
 // 練習モード（?practice=1）。端末内の別の保存場所だけで動き、数量・担当・提出をサーバーへ送らない（practice.js）。
 const PRACTICE = new URLSearchParams(location.search).get('practice') === '1';
 if (PRACTICE) document.body.classList.add('practice');
@@ -471,7 +471,15 @@ const othersOps = () => S.ops.filter(o => !mine(o));
 const myRejected = () => S.rejected.filter(mine);
 const sessionOps = () => S.ops.filter(o => o.sessionId === sid() && mine(o));
 // 表示に重ねる操作 = 送信済み・反映待ち → 未送信 の順（保存順）
-const viewOps = () => S.sent.concat(S.ops).filter(o => o.sessionId === sid() && mine(o));
+const displayOps = () => S.sent.concat(S.ops).filter(o => o.sessionId === sid() && mine(o));
+const viewOps = () => displayOps().filter(o => o.type !== 'extra');
+const issuedBatch = code => !PRACTICE && code ? S.employee.issued?.[code] : undefined;
+function myExtras() {
+  const byId = new Map((S.employee.myExtras || []).map(e => [e.id, e]));
+  for (const op of displayOps()) if (op.type === 'extra' && !byId.has(op.entry.id))
+    byId.set(op.entry.id, {...op.entry, pending:S.ops.includes(op), at:op.entry.clientAt});
+  return [...byId.values()];
+}
 // 別の人の未送信を「名前: 件数」にまとめる
 function othersPending() {
   const by = new Map();
@@ -647,6 +655,8 @@ async function fetchHelp() {
   throw new AuthError('SESSION_INVALID');
 }
 const ERR_TEXT = {
+  SALES_FROZEN:'販売管理に出力済みです。元の数量は固定です。見つけた分は別枠で記録し、修正は管理者に伝えてください。',
+  SALES_STALE:'発行状況が変わりました。別枠の記録を管理者と確認してください。',
   CHECK_TEAM:'全員の送信状況を確認してください。', SYNC_PENDING:'送信状況が変わりました。最新の状態を確認してください。',
   MASTER_CHANGED:'商品マスターが更新されました。開始画面を開き直して対象を確認してください。',
   SESSION_INVALID: 'ログインの確認ができませんでした', FORBIDDEN: 'この操作は管理者だけができます',
@@ -881,7 +891,9 @@ async function flush() {
         await removeOps(done);
         if (bad.length) await removeOps(bad, rej);
       } else {
-        const r = first.type === 'correct'
+        const r = first.type === 'extra'
+          ? await rpc('st_employee', {action:'salesExtra',sessionId:first.sessionId,batchId:first.batchId,...wire(first.entry)})
+          : first.type === 'correct'
           ? await rpc('st_employee', { action: 'correctEntry', sessionId: first.sessionId, entryId: first.entryId,
               correctionId: first.entry.id, qty: first.entry.qty, requestDiscontinue: requestsDiscontinue(first.entry),
               ...(first.productEdit ? { productMemo: first.entry.memo } : {}),
@@ -1135,8 +1147,9 @@ function entryRowHtml(e, withUndo, withEdit = false) {
   const it = e.code ? S.index.byCode.get(e.code) : null;
   const name = it ? it.name : (e.kind === 'unknown' ? `未登録JAN ${e.janRaw}` : e.code);
   const who = S.users[e.userId] || e.userId;
-  const canUndo = withUndo && !e.voided && S.session && S.session.status === 'counting' && (e.userId === S.me.userId || isAdmin());
-  return `<div class="row"><div class="main"><div class="name">${esc(name)}</div>
+  const frozen = issuedBatch(e.code) !== undefined;
+  const canUndo = !frozen && withUndo && !e.voided && S.session && S.session.status === 'counting' && (e.userId === S.me.userId || isAdmin());
+  return `<div class="row"><div class="main"><div class="name">${esc(name)}${frozen ? ' <span class="tag">出力済み・固定</span>' : ''}</div>
     <div class="sub">${esc(C.fmtJst(e.clientAt))}・${esc(C.placeLabel(C.location(e.place,e.tier)))}・${e.mode === 'replace' ? '数え直し' : '追加'}・${esc(who)}${e.pending ? ' <span class="tag warn">未送信</span>' : ''}${e.voided ? '<span class="tag">' + (e.voidReason === 'undo' && e.voidedBy ? '修正前' : '取消') + '</span>' : ''}${e.memo ? '・' + esc(e.memo) : ''}</div></div>
     <div class="side"><b style="font-size:18px">${num(e.qty)}</b>${withEdit && canUndo ? `<div><button class="btn sec sm" data-act="editMyEntry" data-id="${esc(e.id)}">修正</button></div>` : ''}${canUndo ? `<div><button class="btn sec sm" style="min-height:36px;margin:4px 0 0;padding:4px 10px" data-act="undo" data-id="${esc(e.id)}">取消</button></div>` : ''}</div></div>`;
 }
@@ -1183,6 +1196,13 @@ SCREENS.mylog = (params) => {
     return `<details class="card log-shelf" data-place="${esc(place)}" ${params.expanded.has(place) ? 'open' : ''}><summary><b>${esc(C.placeLabel(place))}</b>　有効 ${rows.filter(e => !e.voided).length} 件</summary><div class="list"></div></details>`;
   }).join('')
     : '<div class="card"><p class="muted">まだ記録はありません。</p></div>';
+  const extras = myExtras();
+  if (extras.length) {
+    if (!list.length) $('main').innerHTML = '';
+    $('main').insertAdjacentHTML('afterbegin', '<div class="card"><h2>出力後の別枠</h2><p>修正は管理者に伝えてください。</p>' +
+      extras.reverse().map(e => `<div class="row"><div class="main"><b>${esc(S.index.byCode.get(e.code)?.name || e.code)}</b>
+      <div class="sub">${esc(C.placeLabel(C.location(e.place,e.tier)))} · ${esc(C.fmtJst(e.at))} · ${e.pending?'端末に保存済み・送信待ち':'同期済み'}</div></div>＋${num(e.qty)}</div>`).join('')+'</div>');
+  }
   for (const group of $('main').querySelectorAll('.log-shelf')) {
     const place = group.dataset.place;
     const draw = () => {
@@ -1831,7 +1851,7 @@ function showRejected() {
     <div class="list">${myRejected().map(o => {
       const e = o.entry; const it = e && e.code && S.index ? S.index.byCode.get(e.code) : null;
       return `<div class="row"><div class="main"><div class="name">${o.type === 'void' ? '取消の操作' : esc(it ? it.name : (e ? (e.code || e.janRaw) : ''))}</div>
-        <div class="sub">${esc(errText(o.error))}${e ? '・' + esc(C.placeLabel(C.location(e.place,e.tier))) + '・' + num(e.qty) : ''}</div></div></div>`;
+        <div class="sub">${o.type==='extra'?'別枠・管理者へ確認　':''}${esc(errText(o.error))}${e ? '・' + esc(C.placeLabel(C.location(e.place,e.tier))) + '・' + num(e.qty) : ''}</div></div></div>`;
     }).join('')}</div>
     <button class="btn pri" type="button" id="rejOk">確認した（一覧から消す）</button><button class="btn sec" type="button" id="rejClose">閉じる</button>`);
   $('rejClose').onclick = closeSheet;
@@ -2168,11 +2188,11 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => { if (timersStarted) {flush(); scheduleSync(); checkStart();} });
 window.addEventListener('beforeunload', e => { if (myOps().length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
-<script src="employee.js?rev=367d56d365c9"></script>
+<script src="employee.js?rev=1aee220860cd"></script>
 <script src="jan.js?rev=884de4151419"></script>
 <script src="practice.js?rev=091f230a51a6"></script>
-<script src="sales_files.js?rev=c38c100670f1"></script>
-<script src="sales.js?rev=d48b9bf55060"></script>
+<script src="sales_files.js?rev=88490971e04e"></script>
+<script src="sales.js?rev=fa30568af0bd"></script>
 <script>startSingleTab();</script>
 </body>
 </html>

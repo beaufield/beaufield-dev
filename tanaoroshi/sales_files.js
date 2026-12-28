@@ -116,6 +116,17 @@ const SalesFiles = (() => {
     const central=join(directory), n=u16(entries.length);
     return join([...parts,central,u32(0x06054b50),u32(0),n,n,u32(central.length),u32(offset),u16(0)]);
   }
+  // 通常ZIPと修正専用CSVでコード、数量、単価の検査と文字コードを揃える。
+  function quantityCSV(lines) {
+    if (!lines.length) invalid('修正商品がありません。');
+    totals(lines);
+    let last = '', csv = '\uFEFF商品コード,数量,評価単価\r\n';
+    for (const [code,qty,price] of lines) {
+      if (typeof code!=='string'||!/^\d{6}$/.test(code)||code<=last) invalid('商品コードの形式、重複または順序に問題があります。');
+      last=code; csv+=code+','+qty+','+price+'\r\n';
+    }
+    return csv;
+  }
   async function bundle(batch) {
     const {date, lines, sessionId, batchId, batchNo, issuedAt, source} = batch;
     const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
@@ -124,17 +135,13 @@ const SalesFiles = (() => {
         !Array.isArray(lines) || !lines.length || !uuid.test(batchId) || !uuid.test(sessionId) ||
         !Number.isInteger(batchNo) || batchNo<=0 || !/^[a-f0-9]{64}$/.test(source) || !Number.isFinite(Date.parse(issuedAt)))
       invalid('発行情報が不正です。履歴から取り直してください。');
-    let last = '', csv = '\uFEFF商品コード,数量,評価単価\r\n';
-    for (const [code,qty,price] of lines) {
-      if (typeof code!=='string'||!/^\d{6}$/.test(code)||code<=last) invalid('商品コードの形式、重複または順序に問題があります。');
-      last=code; csv+=code+','+qty+','+price+'\r\n';
-    }
+    const csv=quantityCSV(lines);
     const csvBytes=utf8(csv), file='stocktake_'+date.replaceAll('-','');
     const plan = {format:'stocktake-sales-v1',date,sessionId,batchId,batchNo,issuedAt,source,
       ...totals(lines),sha256:await sha256(csvBytes)};
     const bytes = archive([['input_csv/'+file+'.csv',csvBytes],['notes/plan.json',utf8(JSON.stringify(plan,null,2)+'\n')]]);
     return {plan,bytes,filename:file+'_'+String(batchNo).padStart(3,'0')+'_'+batchId.slice(0,8)+'.zip'};
   }
-  return {parsePrices, decimal, money, totals, bundle, sha256};
+  return {parsePrices, decimal, money, totals, bundle, quantityCSV, sha256};
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = SalesFiles;

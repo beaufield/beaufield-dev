@@ -22,7 +22,7 @@ function renderSaveReceipt() {
   const same = r && r.session === sid() && r.user === S.me?.userId;
   if (same && r.state === "pending") {
     if (S.rejected.some(op => op.entry?.id === r.id)) r.state = "failed";
-    else if (S.sent.some(op => op.entry?.id === r.id) || S.server.has(r.id)) r.state = "synced";
+    else if (S.sent.some(op => op.entry?.id === r.id) || S.server.has(r.id) || S.employee.myExtras?.some(e=>e.id===r.id)) r.state = "synced";
   }
   const inCamera = scan.active && scan.mode === "key";
   for (const [id, visible] of [
@@ -179,6 +179,7 @@ function groupRows(code) {
 // 取消を受け付けられないときの案内（取り消せるときは null）。条件はサーバーの st_void_entry に合わせる。
 // 送ってから断られると「送れなかった記録」になり、次の棚の提出まで止まる。送る前に確かめて、直し方を出す。
 function voidGuide(e) {
+  if (issuedBatch(e.code)!==undefined) return {title:"出力済み・固定",text:errText("SALES_FROZEN")};
   const a = EMP.assignment(e.place), place = C.placeLabel(e.place), title = "この記録は取り消せません";
   if (!isAdmin() && !EMP.owns(e.place)) {
     if (!a) return { fix: true, title, text: `${place}の担当を外しています。「修正する」を押すと、担当し直して数を直せます。まちがえて入れた商品なら 0 にします。直した後は、${place}を提出してください。` };
@@ -220,7 +221,7 @@ function sharedHtml(item, place, tier, controls = false) {
       ? `<div class="scrollx"><table class="rep"><thead><tr><th>場所・担当</th><th>数量</th><th>時刻</th></tr></thead><tbody>${rows
           .map(
             (g) =>
-              `<tr><td>${esc(C.placeLabel(C.location(g.place, g.tier)))}<br>${esc(S.users[g.userId] || (g.userId === S.me.userId ? S.me.name : g.userId))}${g.pending ? "・端末に保存／未送信" : ""}</td><td>${num(g.qty)} ${esc(item.unit)}</td><td>${esc(C.fmtJst(g.at))}${controls && isAdmin() ? `<button class="btn sec sm" data-act="requestRecount" data-code="${esc(item.code)}" data-place="${esc(g.place)}" data-tier="${esc(g.tier)}">再カウント依頼</button>` : ""}</td></tr>`,
+              `<tr><td>${esc(C.placeLabel(C.location(g.place, g.tier)))}<br>${esc(S.users[g.userId] || (g.userId === S.me.userId ? S.me.name : g.userId))}${g.pending ? "・端末に保存／未送信" : ""}</td><td>${num(g.qty)} ${esc(item.unit)}</td><td>${esc(C.fmtJst(g.at))}${controls && isAdmin() && issuedBatch(item.code)===undefined ? `<button class="btn sec sm" data-act="requestRecount" data-code="${esc(item.code)}" data-place="${esc(g.place)}" data-tier="${esc(g.tier)}">再カウント依頼</button>` : ""}</td></tr>`,
           )
           .join(
             "",
@@ -560,7 +561,7 @@ SCREENS.shelf = params => {
       visibleItems
         .map(
           (i) =>
-            `<div class="row${own ? ' tap' : ''}" ${own ? 'data-act="tapEmployeeItem"' : ''} data-code="${esc(i.code)}" data-place="${esc(shelf)}"><div class="main"><div class="name">${esc(i.name)}</div><div class="sub">${esc(i.code)}・${esc(i.unit)}${itemTags(i)} ${i.review === "pending" ? "・管理者確認待ち" : ""}${i.shelf !== shelf ? "・別置き" : ""}</div><div class="sub">${groupRows(
+            `<div class="row${own ? ' tap' : ''}" ${own ? 'data-act="tapEmployeeItem"' : ''} data-code="${esc(i.code)}" data-place="${esc(shelf)}"><div class="main"><div class="name">${esc(i.name)}</div><div class="sub">${esc(i.code)}・${esc(i.unit)}${itemTags(i)}${issuedBatch(i.code)!==undefined?"・出力済み（別枠）":""} ${i.review === "pending" ? "・管理者確認待ち" : ""}${i.shelf !== shelf ? "・別置き" : ""}</div><div class="sub">${groupRows(
               i.code,
             )
               .map(
@@ -665,16 +666,17 @@ openQty = (item, place, method, janRaw, janMethod) => {
   if (recountFor(item.code, place, tier))
     return stop("再カウントの確認中です。「再カウント」画面をご利用ください");
   // 端末の写しですぐに開き、最新の記録は開いた後に反映する。
-  let ids, here, overlap;
+  let ids, here, overlap, batch;
   const read = () => {
-    const before = ids && JSON.stringify(ids);
+    const before = ids && JSON.stringify([ids,batch]);
+    batch = issuedBatch(item.code);
     ids = C.groupIds(S.view, item.code, place, tier);
     here = S.view.byKey.get(item.code + "|" + C.location(place, tier));
     overlap = groupRows(item.code).filter(g => g.place === place && g.tier !== tier && (!tier || !g.tier));
-    return before !== undefined && before !== JSON.stringify(ids);
+    return before !== undefined && before !== JSON.stringify([ids,batch]);
   };
   read();
-  const st = { value: "", mode: ids.length ? "" : "add", saving: false };
+  const st = { value: "", mode: batch!==undefined ? "extra" : ids.length ? "" : "add", saving: false };
   const locationLabel = C.placeLabel(C.location(place, tier));
   const home = homeElsewhere(item, place);
   openSheet(`<section class="qty-entry"><div class="q-name">${esc(item.name)}</div>
@@ -692,6 +694,14 @@ openQty = (item, place, method, janRaw, janMethod) => {
   const isOpen = () => sheet.isConnected && !$("sheet").classList.contains("hidden");
   const requests = bindRequests(item);
   const drawHere = () => {
+    const extra = batch!==undefined;
+    if (extra) sheet.querySelector(".product-options").open=false;
+    for (const b of sheet.querySelectorAll(".product-options,.memo-line")) b.classList.toggle("hidden",extra);
+    if (extra) {
+      const added=myExtras().filter(e=>e.code===item.code && e.place===place).reduce((n,e)=>n+e.qty,0);
+      $("employeeHere").innerHTML = `<div class="warnbox"><b>出力済み・元の数量は固定</b><br>${batch?"新しく見つけた分だけ別枠に追加します。":"再発行待ちです。管理者に伝えてください。"}${added?"<br>この棚で自分が別枠に追加　"+num(added)+esc(item.unit):""}</div>`;
+      return;
+    }
     $("employeeHere").innerHTML = ids.length ? `<p class="qty-preview">この場所に ${num(here?.qty ?? 0)} ${esc(item.unit)} 登録済み</p><div class="modes"><button data-emode="replace">数え直して変更</button><button data-emode="add">見つけた分を追加</button></div>` : "";
     $("employeeHere").querySelectorAll("[data-emode]").forEach(b => {
       b.onclick = () => {
@@ -711,7 +721,7 @@ openQty = (item, place, method, janRaw, janMethod) => {
   // 開いている間にこの商品の登録が変わったら、入力した数量は残し、登録方法だけ選び直してもらう。
   const refresh = () => {
     if (!isOpen() || sid() !== session || !read()) return false;
-    st.mode = ids.length ? "" : "add";
+    st.mode = batch!==undefined ? "extra" : ids.length ? "" : "add";
     drawHere();
     update();
     return true;
@@ -723,14 +733,14 @@ openQty = (item, place, method, janRaw, janMethod) => {
   };
   const update = () => {
     $("employeeValue").textContent = st.value === "" ? "数量" : st.value;
-    $("employeeSave").disabled = !st.mode || st.value === "" || st.saving;
-    $("employeeSave").textContent = st.saving ? "保存中…" : "数量を保存";
+    $("employeeSave").disabled = !st.mode || st.value === "" || st.saving || (st.mode==="extra" && (!batch || Number(st.value)===0));
+    $("employeeSave").textContent = st.saving ? "保存中…" : st.mode==="extra" ? "別枠に追加" : "数量を保存";
     if (st.saving) $("employeeSave").setAttribute("aria-busy","true");
     else $("employeeSave").removeAttribute("aria-busy");
     $("sheetBody").querySelectorAll("[data-ekey],[data-emode],#employeeCancel,#qtyHistory,#janBox button,.product-options input,#itemMemo")
       .forEach(control => { control.disabled = st.saving; });
     const q = Number(st.value);
-    $("employeePreview").textContent = !st.mode
+    $("employeePreview").textContent = st.mode==="extra" ? (q ? `別枠に ${q} ${item.unit} を追加します。` : "見つけた分を1以上で入力してください。") : !st.mode
       ? "追加か数え直しかを選んでください。"
       : st.value === ""
         ? overlap.length ? "この棚に段の指定が重なる記録があります。「登録履歴」を確認し、別の現物だけ入力してください。" : "数量を入力。現物がないときは 0 を押してください。"
@@ -766,6 +776,7 @@ openQty = (item, place, method, janRaw, janMethod) => {
     // 入力中に届いた変更（担当・再カウント・登録数）を、保存の直前にもう一度確かめる。
     if (sid() !== session) return toast("棚卸しの状態が変わりました。閉じて確認してください。", "error");
     if (!requireClaim(place)) return;
+    const assignmentEpoch=EMP.assignment(place).epoch;
     if (recountFor(item.code, place, tier)) return toast("再カウントの確認中です。「再カウント」画面をご利用ください", "error");
     if (refresh()) return toast(changed, "error");
     st.saving = true;
@@ -783,11 +794,16 @@ openQty = (item, place, method, janRaw, janMethod) => {
         return;
       // 数量の確認を開いている間に登録が変わった場合も、確認前の内容で保存しない。
       if (refresh()) { toast(changed, "error"); return; }
-      const productMemo=requests.memo([$("itemMemo")?.value.trim()]);
+      if (sid()!==session || !EMP.owns(place) || EMP.assignment(place).epoch!==assignmentEpoch) return toast("担当が変わりました。確認してください。","error");
+      const productMemo=st.mode==="extra" ? "" : requests.memo([$("itemMemo")?.value.trim()]);
       if (productMemo.length>200) return toast("メモと補足を合わせて短くしてください","error");
       const entryId = C.uuid();
       const user = S.me.userId;
-      const ok = await saveEntry({
+      const ok = st.mode==="extra" ? await addOp({
+        type:"extra", sessionId:session, batchId:batch,
+        entry:{id:entryId,code:item.code,place,tier,qty:q,userId:user,deviceId:S.deviceId,
+          assignmentEpoch,clientAt:new Date().toISOString()}
+      },true) : await saveEntry({
         entryId, keepInput: true,
         code: item.code,
         place,
@@ -803,7 +819,7 @@ openQty = (item, place, method, janRaw, janMethod) => {
         const total = S.view.byKey.get(item.code + "|" + C.location(place,tier))?.qty ?? q;
         const action = st.mode === "replace" ? "に変更" : "追加";
         lastQtyReceipt = { id:entryId, session, user, place, product:item.name, state:"pending",
-          title:`${item.name} · ${num(q)}${item.unit}${action} ／ ${locationLabel} 合計${num(total)}${item.unit}` };
+          title:st.mode==="extra" ? `${item.name} · ${locationLabel}で別枠に${num(q)}${item.unit}追加` : `${item.name} · ${num(q)}${item.unit}${action} ／ ${locationLabel} 合計${num(total)}${item.unit}` };
         closeSheet();
         renderSaveReceipt();
       }
@@ -896,7 +912,7 @@ function readFeedback() {
   if (scan.readState === "同じJANを検出中") return ["ready", "同じJANを検出中", "次の箱に移るか、数量入力を選んでください。"];
   if (scan.readState === "加算済みのJAN") return ["ready", "この箱は加算済みです", name + "　次の箱のバーコードを枠の中央へ。"];
   if (scan.readState === "箱の入替を確認中") return ["ready", "次の箱を確認中", name + "　枠の中央で少し止めてください。"];
-  if (scan.readState === "今回の加算") return ["ready", "1個追加しました", name];
+  if (scan.readState === "今回の加算") return ["ready", scan.mode==="tally" && issuedBatch(scan.readCode) ? "別枠に1個追加しました" : "1個追加しました", name];
   if (scan.readState === "商品照合不可") return ["error", "商品を特定できません", "「商品検索」で商品名・容量・色番を照合してください。"];
   return ["ready", "バーコードを探しています", "次の箱のバーコードを枠の中央へ。"];
 }
@@ -1121,7 +1137,7 @@ function renderScanner() {
   const home = homeElsewhere(last, d.place);
   $("tallySummary").classList.toggle("warnbox", !!home);
   $("tallySummary").textContent = last
-    ? last.name + "　" + row.qty + "個 ／ 未保存 " + d.ops.length + "個" + (home ? "\n" + home + "の商品です。" + homeAdvice(d.place) : "")
+    ? (row.batchId ? "【出力後の別枠】" : "") + last.name + "　" + row.qty + "個 ／ 未保存 " + d.ops.length + "個" + (home ? "\n" + home + "の商品です。" + homeAdvice(d.place) : "")
     : "未保存 0個";
   if (last) $("tallySummary").insertAdjacentHTML("beforeend", bookReference(last));
   $("tallyNext").textContent = scan.userPaused ? "読取を再開" : "読取を止める";
@@ -1246,7 +1262,7 @@ $("tallyList").onclick = async () => {
   scan.inspecting = true;
   await ask("未保存の商品", EMP.draft.rows.map(x => {
     const item = S.index.byCode.get(x.code), home = homeElsewhere(item, EMP.draft.place);
-    return (item?.name || x.code) + (home ? "（" + home + "の商品）" : "") + " × " + x.qty;
+    return (x.batchId ? "【別枠】" : "") + (item?.name || x.code) + (home ? "（" + home + "の商品）" : "") + " × " + x.qty;
   }).join("\n"),
     [{ key: "back", label: "読取画面へ戻る" }]);
   scan.inspecting = false;
@@ -1364,6 +1380,10 @@ scan.recordTally = async function (text, manual = false) {
       return;
     }
     let row = d.rows.find((x) => x.code === item.code);
+    const batchId = issuedBatch(item.code);
+    if (batchId==="" || (row && row.batchId!==batchId)) {
+      beep(false); this.notice="発行状況が変わりました。加算していません。下書きを確認してください。"; return;
+    }
     if (!row) {
       const ids = C.groupIds(S.view, item.code, d.place, d.tier);
       const prior = groupRows(item.code).filter(g => g.place === d.place && (g.tier === d.tier || !g.tier || !d.tier));
@@ -1397,7 +1417,7 @@ scan.recordTally = async function (text, manual = false) {
       }
       row = {
         id: C.uuid(),
-        code: item.code,
+        code: item.code, batchId,
         janRaw: raw,
         qty: 0,
         expectedIds: ids,
@@ -1454,7 +1474,7 @@ async function saveTally() {
       k: opKey(),
       createdAt: Date.now(),
       userId: S.me.userId,
-      type: "put",
+      type: x.batchId ? "extra" : "put", batchId:x.batchId,
       sessionId: sid(),
       entry: {
         id: x.id,
@@ -1662,6 +1682,7 @@ Object.assign(ACT, {
   },
   editMyEntry: async d => {
     const e = S.view.active.get(d.id);
+    if (issuedBatch(e?.code)!==undefined) return toast(errText("SALES_FROZEN"), "error");
     if (!e || e.userId !== S.me.userId || S.session?.status !== "counting") return toast("この記録は修正できません", "error");
     let a = EMP.assignment(e.place);
     if (!a || a.userId !== S.me.userId || a.deviceId !== S.deviceId) {
@@ -2133,7 +2154,7 @@ Object.assign(ACT, {
       ${[...places.values()].map((g, n) => {
         const recount = recountFor(item.code, g.place, g.tier);
         return `<div class="card"><b>${esc(C.placeLabel(C.location(g.place, g.tier)))}　${num(g.qty)} ${esc(item.unit)}</b><p>${esc(g.who.join("、"))}</p>
-          ${recount ? `<p>${esc(recountStatus[recount.state])}</p>` : `<button class="btn pri" data-recount="${n}">この場所の再カウントを依頼</button>`}</div>`;
+          ${issuedBatch(item.code)!==undefined ? "<p>出力済み・固定。販売管理用の出力から最終合計を調整してください。</p>" : recount ? `<p>${esc(recountStatus[recount.state])}</p>` : `<button class="btn pri" data-recount="${n}">この場所の再カウントを依頼</button>`}</div>`;
       }).join("") || `<p>まだどこにも記録がありません。${esc(C.placeLabel(C.location(item.shelf, item.tier)))}の担当者が数えます。</p>`}
       <button class="btn sec" id="repClose">閉じる</button>`);
     $("repClose").onclick = closeSheet;
