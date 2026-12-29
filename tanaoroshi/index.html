@@ -66,6 +66,23 @@
   .overall-line strong { color:#126342; font-size:26px; line-height:1.25; }
   .overall .bar { height:8px; border-radius:5px; margin:6px 0 8px; }
   .overall .overall-stats { font-size:14px; margin-top:5px; }
+
+  .by-person { margin:10px 0 6px; border-top:1px solid var(--border); font-variant-numeric:tabular-nums; }
+  .by-person summary { cursor:pointer; padding:10px 0; font-size:15px; font-weight:700; color:#213c53; }
+  .by-person summary:active { background:#e6f2fb; }
+  .by-person summary:focus-visible { outline:2px solid #12649b; outline-offset:2px; }
+  .by-person summary small { float:right; font-size:13px; color:#526373; }
+  .by-person ul { margin:0; padding:0; list-style:none; }
+  .by-person li { display:grid; grid-template-columns:32% minmax(0,1fr) 4.5em; gap:8px; align-items:center; padding:5px 4px; font-size:14px; line-height:1.3; }
+  .by-person .person { overflow-wrap:anywhere; }
+  .by-person .track { background:#eaf0f5; border-radius:5px; height:10px; }
+  .by-person .track i { display:block; height:100%; border-radius:5px; background:#457ca9; }
+  .by-person b { text-align:right; }
+  .by-person .self { background:#ebf8f2; color:#105d42; border-radius:6px; font-weight:700; }
+  .by-person .self .track { background:#d0e9de; }
+  .by-person .self i { background:#158460; }
+  .by-person .self small { white-space:nowrap; font-size:11px; margin-left:4px; }
+  .by-person p { color:#536070; font-size:13px; margin:6px 0 10px; line-height:1.5; }
   .overall-mini { color:#126342; font-size:14px; font-weight:700; margin-bottom:7px; }
 
   /* ボタン */
@@ -340,7 +357,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.28.0';
+const APP_VERSION = 'v0.29.0';
 // 練習モード（?practice=1）。端末内の別の保存場所だけで動き、数量・担当・提出をサーバーへ送らない（practice.js）。
 const PRACTICE = new URLSearchParams(location.search).get('practice') === '1';
 if (PRACTICE) document.body.classList.add('practice');
@@ -1015,12 +1032,48 @@ function progressRate(counted, total) {
   const tenths = Math.min(999, Math.round(counted * 1000 / total));
   return counted && !tenths ? '0.1%未満' : (tenths / 10) + '%';
 }
+// 担当交代後も、現在の棚の担当者ではなく有効な明細の入力者に帰属する。
+function counterRows(entries, index, assignments) {
+  const people = new Map();
+  function person(id, name) {
+    if (!people.has(id)) people.set(id, {id, name:S.users[id] || name || (id === S.me.userId ? S.me.name : '名前未取得'), codes:new Set()});
+    return people.get(id);
+  }
+  for (const a of assignments) person(a.userId, a.name);
+  for (const e of entries) {
+    if (e.voided || e.kind !== 'item' || !index.byCode.get(e.code)?.inScope) continue;
+    person(e.userId).codes.add(e.code);
+  }
+  return [...people.values()].map(p => ({id:p.id, name:p.name, n:p.codes.size}))
+    .sort((a,b) => b.n - a.n || a.name.localeCompare(b.name,'ja') || a.id.localeCompare(b.id));
+}
+function counterChart(rows, compact = false) {
+  if (PRACTICE || !rows) return '';
+  if (!rows.length) return compact ? '' : '<div class="muted">担当別の計数は、担当を決めると表示されます。</div>';
+  const max = rows[0].n || 1;
+  const open = cur().peopleOpen ?? !compact;
+  const mine = rows.find(r => r.id === S.me.userId);
+  return `<details class="by-person" ${open ? 'open' : ''}>
+    <summary>担当別の計数<small>${compact && mine ? '自分 '+num(mine.n)+'品　' : ''}${num(rows.length)}人</small></summary>
+    <ul>${rows.map(r => {
+      const self = r.id === S.me.userId;
+      return `<li class="${self ? 'self' : ''}"><span class="person">${esc(r.name)}${self ? '<small>自分</small>' : ''}</span>
+        <span class="track" aria-hidden="true"><i style="width:${100*r.n/max}%;min-width:${r.n ? 2 : 0}px"></i></span><b>${num(r.n)}品</b></li>`;
+    }).join('')}</ul>
+    <p>別棚や0個の確認も含め、同じ商品は1人につき1品。複数人で数えても全体では1品です。</p>
+  </details>`;
+}
+// 同期で画面を描き直しても、今いる画面の開閉状態を保つ。
+document.addEventListener('toggle', e => {
+  if (e.target.matches?.('.by-person')) cur().peopleOpen = e.target.open;
+}, true);
 function overallProgress(t, stockChecked, report = false, compact = false) {
+  const chart = report || PRACTICE ? '' : counterChart(counterRows(S.view.active.values(), S.index, S.employee.assignments), compact);
   const rate = progressRate(t.counted, t.total);
   const note = report ? '' : S.offline || !navigator.onLine ? '通信前の情報を含みます' :
     sessionOps().length ? 'この端末の送信待ちを含みます' : '';
   const rest = '残り ' + num(t.total - t.counted) + '品';
-  if (compact) return `<div class="overall-mini">全体の進捗率　${rate} ・ ${rest}${note ? '（'+note+'）' : ''}</div>`;
+  if (compact) return `<div class="overall-mini">全体の進捗率　${rate} ・ ${rest}${note ? '（'+note+'）' : ''}</div>${chart}`;
   const width = t.total ? t.counted * 100 / t.total : 0;
   return `<section class="overall" aria-label="全体の進捗率">
     <div class="overall-line"><b>全体の進捗率</b><strong>${rate}</strong></div>
@@ -1028,7 +1081,7 @@ function overallProgress(t, stockChecked, report = false, compact = false) {
     <div class="overall-line"><span>計数済み ${num(t.counted)} / ${num(t.total)}品</span><b>${rest}</b></div>
     <div class="muted overall-stats">提出済み ${t.done} / ${t.shelves}棚　ストック確認 ${stockChecked ? '済み' : 'まだ'}</div>
     ${note ? `<div class="muted">${note}</div>` : ''}
-  </section>`;
+  </section>${chart}`;
 }
 // 数え直しを頼まれた商品は、別の棚を開いても参考の数字を出さない。
 function myRecount(code) {
@@ -1313,6 +1366,14 @@ SCREENS.report = async (params) => {
     try { r = await rpc('st_get_report', { sessionId: params.sessionId || sid() }); }
     catch (e) { $('main').innerHTML = '<div class="errbox">通信できません。電波の届く場所で開き直してください。</div>'; return; }
     if (!r.success) { $('main').innerHTML = `<div class="errbox">${esc(errText(r.error))}</div>`; return; }
+    // 実施中の回は同期した明細で集計する。過去の回へ現在の担当を混ぜない。
+    if (!PRACTICE && r.session.status === 'counting' && r.session.sessionId === sid()) {
+      try {
+        await fetchState(false);
+        if (sid() === r.session.sessionId) params.people = counterRows(S.server.values(), S.index, S.employee.assignments);
+      } catch { params.people = null; }
+      if (cur().params !== params) return;
+    }
     S.report = r; params.loaded = true; params.loadedAt = Date.now();
     if (cur().name !== 'report') return;
   }
@@ -1320,7 +1381,8 @@ SCREENS.report = async (params) => {
   const live = r.session.status === 'counting' && sid() === r.session.sessionId;
   const sum = r.summary;
   let h = `<div class="card"><h2>${esc(r.session.name)}</h2><div class="muted">${esc(statusText(r.session.status))}</div>
-    ${overallProgress({total:sum.inScopeItems, counted:sum.inScopeItems-sum.uncountedItems, done:sum.shelvesDone, shelves:sum.shelves},r.session.stockCheckedAt,true)}</div>
+    ${overallProgress({total:sum.inScopeItems, counted:sum.inScopeItems-sum.uncountedItems, done:sum.shelvesDone, shelves:sum.shelves},r.session.stockCheckedAt,true)}
+    ${live && !PRACTICE ? params.people ? counterChart(params.people) : '<p class="muted">担当別の計数を取得できません。通信を確認して開き直してください。</p>' : ''}</div>
     ${!PRACTICE && isAdmin() ? `<button class="btn dark" data-act="openSales" data-id="${esc(r.session.sessionId)}">販売管理用の出力</button><button class="btn sec" data-act="openJanList">登録したJANの一覧</button>` : ''}
     <button class="btn sec" data-act="discontinueList" data-id="${esc(r.session.sessionId)}">商品情報の修正依頼一覧</button>
     <button class="btn sec" data-act="foundList" data-id="${esc(r.session.sessionId)}">廃番・管理外の発見品</button>
