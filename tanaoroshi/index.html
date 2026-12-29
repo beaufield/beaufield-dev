@@ -61,6 +61,12 @@
   .st-other { color: #47534d; font-size: 14px; }
   .bar { height: 6px; background: #E5E5EA; border-radius: 3px; overflow: hidden; margin-top: 6px; }
   .bar > i { display: block; height: 100%; background: var(--success); }
+  .overall { font-variant-numeric:tabular-nums; }
+  .overall-line { display:flex; align-items:baseline; justify-content:space-between; gap:4px 10px; flex-wrap:wrap; }
+  .overall-line strong { color:#126342; font-size:26px; line-height:1.25; }
+  .overall .bar { height:8px; border-radius:5px; margin:6px 0 8px; }
+  .overall .overall-stats { font-size:14px; margin-top:5px; }
+  .overall-mini { color:#126342; font-size:14px; font-weight:700; margin-bottom:7px; }
 
   /* ボタン */
   .btn { display: block; width: 100%; min-height: 56px; border: 0; border-radius: var(--radius); font-size: 17px; font-weight: 700; padding: 12px; margin: 8px 0; }
@@ -334,7 +340,7 @@
 'use strict';
 /* 接続先。公開用は tools/build_pages.cjs が下の1行を本番・試験の値に置き換える（ここ以外に書かない） */
 const ST_CONFIG = /*ST_CONFIG_BEGIN*/{"env":"prod","dbUrl":"https://jlebreiqpqzfsjsunyfw.supabase.co","dbKey":"sb_publishable_YXncOJtKml1dfGRdxHns-w_TcE2-Ypg","gasUrl":"https://script.google.com/macros/s/AKfycbzv1_ddcpfQrWN8tsKVYN31TwfCCjU55jXLG3l0KY7uur_oBXML-2JPWk4Rfjwfg5ztPQ/exec","portalUrl":"https://beaufield.github.io/beaufield-dev/"}/*ST_CONFIG_END*/;
-const APP_VERSION = 'v0.27.0';
+const APP_VERSION = 'v0.28.0';
 // 練習モード（?practice=1）。端末内の別の保存場所だけで動き、数量・担当・提出をサーバーへ送らない（practice.js）。
 const PRACTICE = new URLSearchParams(location.search).get('practice') === '1';
 if (PRACTICE) document.body.classList.add('practice');
@@ -1002,6 +1008,28 @@ function totals() {
   const inScope = S.shelves.filter(s => s.inScope);
   return { total, counted, shelves: inScope.length, done: inScope.filter(s => s.status === 'done').length };
 }
+// 全員が数えた対象品の割合。1品でも残っていれば丸めで100%にしない。
+function progressRate(counted, total) {
+  if (!total) return '—';
+  if (counted === total) return '100%';
+  const tenths = Math.min(999, Math.round(counted * 1000 / total));
+  return counted && !tenths ? '0.1%未満' : (tenths / 10) + '%';
+}
+function overallProgress(t, stockChecked, report = false, compact = false) {
+  const rate = progressRate(t.counted, t.total);
+  const note = report ? '' : S.offline || !navigator.onLine ? '通信前の情報を含みます' :
+    sessionOps().length ? 'この端末の送信待ちを含みます' : '';
+  const rest = '残り ' + num(t.total - t.counted) + '品';
+  if (compact) return `<div class="overall-mini">全体の進捗率　${rate} ・ ${rest}${note ? '（'+note+'）' : ''}</div>`;
+  const width = t.total ? t.counted * 100 / t.total : 0;
+  return `<section class="overall" aria-label="全体の進捗率">
+    <div class="overall-line"><b>全体の進捗率</b><strong>${rate}</strong></div>
+    <div class="bar" aria-hidden="true"><i style="width:${width}%"></i></div>
+    <div class="overall-line"><span>計数済み ${num(t.counted)} / ${num(t.total)}品</span><b>${rest}</b></div>
+    <div class="muted overall-stats">提出済み ${t.done} / ${t.shelves}棚　ストック確認 ${stockChecked ? '済み' : 'まだ'}</div>
+    ${note ? `<div class="muted">${note}</div>` : ''}
+  </section>`;
+}
 // 数え直しを頼まれた商品は、別の棚を開いても参考の数字を出さない。
 function myRecount(code) {
   return S.employee.recounts.some(r => r.code === code && r.assignee === S.me.userId && ['open', 'counted'].includes(r.state));
@@ -1056,12 +1084,9 @@ SCREENS.home = () => {
     h += help;
   } else {
     const t = totals();
-    const pct = t.total ? Math.round(t.counted / t.total * 100) : 0;
     h += `<div class="card"><h2>${esc(S.session.name)}</h2>
-      <div class="muted">帳簿在庫の時点: ${esc(C.fmtJst(S.session.baseIngestedAt) || '不明')} の取り込み</div>
-      <div style="margin-top:8px">対象 ${t.shelves} 棚・${num(t.total)} 品　<b>済 ${num(t.counted)} 品</b>　完了 ${t.done}／${t.shelves} 棚</div>
-      <div class="bar"><i style="width:${pct}%"></i></div>
-      <div class="muted" style="margin-top:6px">ストック確認: ${S.session.stockCheckedAt ? '済み' : 'まだ'}</div></div>
+      ${overallProgress(t, S.session.stockCheckedAt)}
+      <div class="muted">帳簿在庫の時点: ${esc(C.fmtJst(S.session.baseIngestedAt) || '不明')} の取り込み</div></div>
       <button class="btn pri" data-act="goPlaces">数える</button>
       <button class="btn sec" data-act="goMylog">自分の記録</button>${help}`;
     const bookToggle = bookToggleHtml();
@@ -1294,7 +1319,8 @@ SCREENS.report = async (params) => {
   const r = S.report;
   const live = r.session.status === 'counting' && sid() === r.session.sessionId;
   const sum = r.summary;
-  let h = `<div class="card"><h2>${esc(r.session.name)}</h2><div class="muted">${esc(statusText(r.session.status))}・対象 ${num(sum.inScopeItems)} 品・未 ${num(sum.uncountedItems)} 品・完了 ${sum.shelvesDone}／${sum.shelves} 棚</div></div>
+  let h = `<div class="card"><h2>${esc(r.session.name)}</h2><div class="muted">${esc(statusText(r.session.status))}</div>
+    ${overallProgress({total:sum.inScopeItems, counted:sum.inScopeItems-sum.uncountedItems, done:sum.shelvesDone, shelves:sum.shelves},r.session.stockCheckedAt,true)}</div>
     ${!PRACTICE && isAdmin() ? `<button class="btn dark" data-act="openSales" data-id="${esc(r.session.sessionId)}">販売管理用の出力</button><button class="btn sec" data-act="openJanList">登録したJANの一覧</button>` : ''}
     <button class="btn sec" data-act="discontinueList" data-id="${esc(r.session.sessionId)}">商品情報の修正依頼一覧</button>
     <button class="btn sec" data-act="foundList" data-id="${esc(r.session.sessionId)}">廃番・管理外の発見品</button>
@@ -2188,7 +2214,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => { if (timersStarted) {flush(); scheduleSync(); checkStart();} });
 window.addEventListener('beforeunload', e => { if (myOps().length) { e.preventDefault(); e.returnValue = ''; } });
 </script>
-<script src="employee.js?rev=1aee220860cd"></script>
+<script src="employee.js?rev=8ab3e6ca1a13"></script>
 <script src="jan.js?rev=884de4151419"></script>
 <script src="practice.js?rev=091f230a51a6"></script>
 <script src="sales_files.js?rev=88490971e04e"></script>

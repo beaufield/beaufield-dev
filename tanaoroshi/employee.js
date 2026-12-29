@@ -257,7 +257,7 @@ function workControls(place) {
   const count = `<section class="work-stage"><h3>2. 商品を数える</h3><p>${how}</p>
     <p><b>途中でほかの棚へ移っても大丈夫です。</b>数えた分は残り、戻れば続きから数えられます。</p>
     <button class="btn sec sm" data-act="leavePlace">ほかの棚へ移る（続きはあとで）</button></section>`;
-  return `<div class="card"><section class="work-stage"><h3>1. 担当を決める</h3><p>${status}</p>${own ? release : claim}</section>
+  return `<div class="card">${PRACTICE ? "" : overallProgress(totals(), S.session.stockCheckedAt, false, true)}<section class="work-stage"><h3>1. 担当を決める</h3><p>${status}</p>${own ? release : claim}</section>
     ${own ? count + tier : ""}</div>`;
 }
 // 担当者が不在で元の端末も使えないときだけ、管理者が未提出の担当を外す。
@@ -517,7 +517,8 @@ SCREENS.places = () => {
   }
   $("main").insertAdjacentHTML(
     "afterbegin",
-    `<div class="card"><b>担当・提出状況</b>${S.employee.assignments.map((a) => `<p>${esc(C.placeLabel(a.place))}：${esc(a.name)}・${a.submitted ? "提出済み" : "作業中"}</p>`).join("") || "<p>棚を開き、担当を開始してください。</p>"}</div>`,
+    `${PRACTICE ? "" : `<div class="card">${overallProgress(totals(), S.session.stockCheckedAt)}</div>`}
+    <div class="card"><b>担当・提出状況</b>${S.employee.assignments.map((a) => `<p>${esc(C.placeLabel(a.place))}：${esc(a.name)}・${a.submitted ? "提出済み" : "作業中"}</p>`).join("") || "<p>棚を開き、担当を開始してください。</p>"}</div>`,
   );
   if (isAdmin()) $("main").insertAdjacentHTML("beforeend", '<button class="btn sec" data-act="goStockSplit">ストックを数える人数を変える</button>');
 };
