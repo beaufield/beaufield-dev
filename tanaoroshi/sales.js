@@ -112,6 +112,12 @@
           '応答が届かなかった発行はまだ履歴にありません。もう一度「最新にする」で確認してください。';
         this.pendingIssue=null;
       }
+      // 管理者が発行後すぐ棚へ戻っても、次の定期同期を待たず固定を表示する。
+      if(this.id===sid()){
+        const issued={...S.employee.issued};
+        for(const r of d.rows) if(r.previous?.own && r.previous.id)issued[r.code]=r.previous.id;
+        S.employee.issued=issued;
+      }
       this.data=d; this.byCode=new Map(d.rows.map(r=>[r.code,r]));
       this.corrected=[];this.adjustDraft=null;
       for(const r of d.rows) if(r.previous?.own) {
@@ -178,7 +184,7 @@
         if(this.tab==='preview') {
           footer=button('tab','棚に戻る','sec','shelves')+button('issue','未出力分を発行','dark');
           body=`<div class="card"><h2>出力する商品を確認</h2><p class="sx-text">${esc(this.pickedShelves().map(s=>s.label).join('、'))}</p>
-            <p class="sx-text">個別確認の品は最初は選ばれていません。数量・場所・単価を確認して選んでください。</p>
+            <p class="sx-text">個別確認の品は最初は選ばれていません。数量・場所・単価を確認し、表示中の個別確認品をまとめてチェックできます。</p>
             <div id="sxTotal" class="sx-total" aria-live="polite"></div>
             <div class="sx-line">${link('none','選択をすべて解除')}${link('normal','通常品を全選択')}</div>
             <div class="muted">1品だけ試すときは、選択を解除してから、その商品にチェックします。</div></div>`;
@@ -250,7 +256,7 @@
         return `<button data-sales="filter" data-ref="${k}" aria-pressed="${this.filter===k}">${marked(this.filter===k,label)}</button>`;
       }).join('')}</div>
       <input type="search" id="sxSearch" aria-label="商品を絞り込む" placeholder="商品コード・商品名・棚を検索" value="${esc(this.query)}">
-      <p class="muted" id="sxMatch" aria-live="polite"></p><div id="sxRows" class="list"></div><div id="sxMore"></div>`;
+      <p class="muted" id="sxMatch" aria-live="polite"></p><div id="sxBulk" hidden></div><div id="sxRows" class="list"></div><div id="sxMore"></div>`;
     }
     matches(r,k) {
       if(k==='all')return true;
@@ -272,8 +278,19 @@
       $('sxMatch').textContent=(rows.length?num(shown.length)+' / '+num(rows.length)+'品を表示':'該当する商品はありません。')+
         (outside?'　表示外の選択 '+num(outside)+'品も発行します。':'');
       $('sxMatch').classList.toggle('sx-warn',outside>0);
+      this.visibleReviews=preview && this.filter!=='selected' ? shown.filter(r=>r.state==='review').map(r=>r.code) : [];
+      this.drawReviewButtons();
       $('sxRows').innerHTML=shown.map(r=>this.itemCard(r,preview)).join('');
       $('sxMore').innerHTML=shown.length<rows.length ? button('more','続きを表示'):'';
+    }
+    drawReviewButtons(){
+      const box=$('sxBulk'), codes=this.visibleReviews;
+      box.hidden=!codes.length;
+      if(box.hidden){box.innerHTML='';return;}
+      const n=codes.filter(code=>this.selected.has(code)).length;
+      box.innerHTML=`<div class="card"><b aria-live="polite">表示中の個別確認　${num(n)} / ${num(codes.length)}品を選択</b>
+        <div class="sx-line" style="margin-top:8px">${button('checkReviews','まとめてチェック','pri sm','',n===codes.length)}
+        ${button('clearReviews','まとめて解除','sec sm','',!n)}</div></div>`;
     }
     itemCard(r,preview) {
       const x=r.previous;
@@ -402,6 +419,16 @@
           case 'batchItems': this.batchFilter=batch;this.tab='items';this.page=1;this.query='';this.filter='all';this.notice='';this.error='';this.draw(true);return;
           case 'filter': this.filter=ref;this.page=1;this.draw();return;
           case 'more': this.page++;this.renderItems();return;
+          case 'checkReviews': case 'clearReviews': {
+            if(this.tab!=='preview'||this.filter==='selected')return;
+            for(const code of this.visibleReviews){
+              if(action==='checkReviews')this.selected.add(code);
+              else this.selected.delete(code);
+            }
+            this.updateTotals();
+            root.querySelector('[data-ref="selected"]').textContent='選択中 '+num(this.selected.size);
+            this.renderItems();return;
+          }
           case 'none':
             this.selected.clear();this.filter='all';this.query='';this.page=1;this.draw();return;
           case 'normal':
@@ -436,7 +463,7 @@
           this.updateTotals();
           const bt=root.querySelector('[data-ref="selected"]');
           if(bt)bt.textContent=marked(this.filter==='selected','選択中 '+num(this.selected.size));
-          if(this.filter==='selected')this.renderItems();
+          if(this.filter==='selected')this.renderItems();else this.drawReviewButtons();
         }
         if(t.type==='file' && t.files?.[0]){
           const file=t.files[0]; t.value='';

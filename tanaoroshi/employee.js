@@ -131,7 +131,30 @@ async function reloadEmployee() {
   });
   await fetchState(true);
 }
+// 棚段や表示フィルターに左右されず、定位置の商品と実際にこの棚で数えた商品を合わせて判定。
+function frozenShelves() {
+  const result=new Map();
+  if (PRACTICE || !S.employee.issued || !Object.keys(S.employee.issued).length) return result;
+  const add=(place,code)=>{
+    if (!code || C.isStock(place)) return;
+    if (!result.has(place)) result.set(place,{codes:new Set(),fixed:0});
+    const group=result.get(place);
+    if (group.codes.has(code)) return;
+    group.codes.add(code);
+    if (issuedBatch(code)!==undefined) group.fixed++;
+  };
+  for (const i of S.index.list) if (i.inScope) add(i.shelf,i.code);
+  for (const e of S.view.active.values()) if (e.kind==="item") add(e.place,e.code);
+  for (const [place,g] of result) {
+    g.all=g.fixed===g.codes.size;
+    g.readonly=g.all && !!EMP.assignment(place)?.submitted;
+  }
+  return result;
+}
 async function ensureClaim(place) {
+  if (frozenShelves().get(place)?.readonly) {
+    toast("全品出力済みのため、元の数量は変更できません。"); return false;
+  }
   if (EMP.owns(place)) return true;
   if (S.offline || navigator.onLine === false) {
     toast("担当を開始・交代するときは通信が必要です", "error");
@@ -241,14 +264,19 @@ function workControls(place) {
   const status = a ? `${esc(a.name)}・${a.submitted ? "提出済み" : "作業中"}` : "担当者はまだ決まっていません";
   const release = own ? `<button class="btn sec sm" data-act="releasePlace" data-place="${esc(place)}">担当を外す</button>
     <p class="muted">ほかの人に続きを頼むときだけ押します。あとで自分が続けるなら、押さなくて大丈夫です。</p>` : "";
+  const frozen=frozenShelves().get(place);
+  const notice=frozen?.fixed ? `<div class="card"><b>${frozen.all ? "全品固定" : "一部固定"}・販売管理に出力済み ${num(frozen.fixed)}品${frozen.readonly ? "（閲覧のみ）" : ""}</b>
+    <p>出力済みの数量は変更・取消できません。${frozen.all ? "" : "未出力の商品は数え直せます。"}</p>
+    <p class="muted">別の棚で見つけた分は、見つけた棚で別枠に追加します。${isAdmin() ? "最終合計は「販売管理用の出力」から調整できます。" : "訂正は管理者に伝えてください。"}</p></div>` : "";
+  if (frozen?.readonly) return notice+`<div class="card">${status}</div>`;
   const claim = canResume
     ? EMP.resumeUnavailable === sid()
       ? "<p>この画面では商品と計数済みの数量を確認できます。元の担当画面では入力を続けられます。端末の切替はサーバー更新後に再読み込みすると使えます。</p>"
       : `<p>この棚は、あなたが別のタブまたは端末で担当しています。ここから続きを数えられます。</p>
        <button class="btn pri" data-act="resumeOwnPlace" data-place="${esc(place)}" data-epoch="${esc(a.epoch)}">この端末で続きを数える</button>`
     : canClaim
-    ? `<p>ここで担当を開始すると、商品を数えられます。</p>
-      <button class="btn pri" data-act="claimPlace" data-place="${esc(place)}">${a?.submitted ? "この場所をもう一度数える" : "この場所を担当する"}</button>`
+    ? `<p>${frozen?.fixed ? "出力済みの品は固定されます。" : "ここで担当を開始すると、商品を数えられます。"}</p>
+      <button class="btn pri" data-act="claimPlace" data-place="${esc(place)}">${a?.submitted ? (frozen?.fixed ? "未出力の商品を数え直す" : "この場所をもう一度数える") : "この場所を担当する"}</button>`
     : a && !a.submitted && !own ? "<p>この棚は、ほかの人が数えています。</p>" + forceReleaseControl(place, a) : "";
   const tier = !C.isStock(place) && place !== "" && own ? shelfTierControls(place, ti) : "";
   const how = C.isStock(place) ? "ここにある商品を、バーコードか検索で1品ずつ入れます。何もなければ、そのまま提出します。"
@@ -257,7 +285,7 @@ function workControls(place) {
   const count = `<section class="work-stage"><h3>2. 商品を数える</h3><p>${how}</p>
     <p><b>途中でほかの棚へ移っても大丈夫です。</b>数えた分は残り、戻れば続きから数えられます。</p>
     <button class="btn sec sm" data-act="leavePlace">ほかの棚へ移る（続きはあとで）</button></section>`;
-  return `<div class="card">${PRACTICE ? "" : overallProgress(totals(), S.session.stockCheckedAt, false, true)}<section class="work-stage"><h3>1. 担当を決める</h3><p>${status}</p>${own ? release : claim}</section>
+  return notice+`<div class="card">${PRACTICE ? "" : overallProgress(totals(), S.session.stockCheckedAt, false, true)}<section class="work-stage"><h3>1. 担当を決める</h3><p>${status}</p>${own ? release : claim}</section>
     ${own ? count + tier : ""}</div>`;
 }
 // 担当者が不在で元の端末も使えないときだけ、管理者が未提出の担当を外す。
@@ -505,10 +533,13 @@ SCREENS.found = async params => {
 const originalPlaces = SCREENS.places;
 SCREENS.places = () => {
   originalPlaces();
+  const locks=frozenShelves();
   const recorded = new Set([...S.view.active.values()].map(e => e.place));
   for (const row of $("main").querySelectorAll('[data-act="openShelf"],[data-act="openStock"]')) {
     const place = row.dataset.shelf ?? STOCK;
     const a = EMP.assignment(place);
+    const lock=locks.get(place);
+    if (lock?.fixed) row.querySelector(".name").insertAdjacentHTML("beforeend",` <span class="tag">${lock.all?"全品固定":"一部固定"}${lock.readonly?"・閲覧のみ":""} ${num(lock.fixed)}品</span>`);
     if (a?.submitted) continue;
     const badge = document.createElement("span");
     badge.className = "tag";
@@ -562,7 +593,7 @@ SCREENS.shelf = params => {
       visibleItems
         .map(
           (i) =>
-            `<div class="row${own ? ' tap' : ''}" ${own ? 'data-act="tapEmployeeItem"' : ''} data-code="${esc(i.code)}" data-place="${esc(shelf)}"><div class="main"><div class="name">${esc(i.name)}</div><div class="sub">${esc(i.code)}・${esc(i.unit)}${itemTags(i)}${issuedBatch(i.code)!==undefined?"・出力済み（別枠）":""} ${i.review === "pending" ? "・管理者確認待ち" : ""}${i.shelf !== shelf ? "・別置き" : ""}</div><div class="sub">${groupRows(
+            `<div class="row${own && issuedBatch(i.code)===undefined ? ' tap' : ''}" ${own && issuedBatch(i.code)===undefined ? 'data-act="tapEmployeeItem"' : ''} data-code="${esc(i.code)}" data-place="${esc(shelf)}"><div class="main"><div class="name">${esc(i.name)}</div><div class="sub">${esc(i.code)}・${esc(i.unit)}${itemTags(i)}${issuedBatch(i.code)!==undefined?'<span class="tag">出力済み・固定</span>':""} ${i.review === "pending" ? "・管理者確認待ち" : ""}${i.shelf !== shelf ? "・別置き" : ""}</div><div class="sub">${groupRows(
               i.code,
             )
               .map(
@@ -575,7 +606,7 @@ SCREENS.shelf = params => {
               )
               .join(
                 "／",
-              )}</div></div><div class="side">${statusHtml(i, shelf)}</div></div>`,
+              )}</div></div><div class="side">${statusHtml(i, shelf)}${own && issuedBatch(i.code) ? `<button class="btn sec sm" data-act="addFrozenExtra" data-code="${esc(i.code)}" data-place="${esc(shelf)}">別枠に追加</button>` : ""}</div></div>`,
         )
         .join("") ||
       (S.pref.onlyUncounted || onlyNoJan ? '<div class="row">ここに表示する商品はもうありません。上のチェックを外すと、すべての商品が出ます。</div>' : '<div class="row">この場所の商品はまだ一覧にありません。現物はバーコードか商品検索で登録できます。</div>')
@@ -1781,7 +1812,12 @@ Object.assign(ACT, {
     if (result) toast(`${label}の担当を解除しました`);
     render();
   },
+  addFrozenExtra: d => {
+    const i=S.index.byCode.get(d.code);
+    if (i && EMP.owns(d.place) && issuedBatch(d.code)) return openQty(i,d.place,"list");
+  },
   tapEmployeeItem: (d) => {
+    if (issuedBatch(d.code)!==undefined) return toast(errText("SALES_FROZEN"));
     const i = S.index.byCode.get(d.code);
     if (i) return openQty(i, d.place, "list");
   },
