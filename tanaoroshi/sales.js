@@ -164,6 +164,7 @@
       const tabs=[['shelves','棚から選ぶ'],['items','商品を確認'],['history','発行履歴 '+d.batches.length]];
       const nav=this.tab==='preview'?'':`<div class="tabs">${tabs.map(([k,t])=>`<button data-sales="tab" data-ref="${k}" aria-pressed="${k===this.tab}" class="${k===this.tab?'on':''}">${marked(k===this.tab,t)}</button>`).join('')}</div>`;
       const alerts=d.barriers.filter(k=>k!=='prices'&&k!=='stock').map(k=>reasons[k]);
+      if(d.unknownCount)alerts.push('不明品 '+num(d.unknownCount)+'件は今回の出力に含めません。特定済みの商品から発行できます。修正CSVは不明品をすべて処理してから出力してください。');
       if(this.tab!=='shelves' && d.barriers.includes('stock'))alerts.push(reasons.stock);
       const empty=`<div id="sxError" class="errbox" role="alert" ${this.error?'':'hidden'}>${esc(this.error)}</div>`;
       const banner=count && this.tab!=='items'?`<div class="sx-alert sx-line"><b>要訂正・同月の重複　${count}品</b>${link('changed','内容を見る')}</div>`:'';
@@ -307,7 +308,7 @@
     }
     correctionDetail(r){
       const log=r.log.map(a=>`<li>${esc(C.fmtJst(a.at))}　${esc(S.users[a.by]||a.by)}
-        ${a.kind==='add'?esc(C.placeLabel(C.location(a.place,a.tier)))+' ＋'+esc(amount(r,a.qty)):'管理者が合計を調整'} → ${esc(amount(r,a.total))}</li>`).join('');
+        ${a.kind==='add'?(a.sourceEntry?'不明品から追加・':'')+esc(C.placeLabel(C.location(a.place,a.tier)))+' ＋'+esc(amount(r,a.qty)):'管理者が合計を調整'} → ${esc(amount(r,a.total))}</li>`).join('');
       return `<div class="sx-text">
         ${log?`<div class="sx-warn"><b>出力時 → 最終合計　${esc(amount(r,r.previous.qty))} → ${esc(amount(r,r.final))}</b>　${r.final===r.previous.qty?'変更なし・対象外':'修正対象'}</div>
         <details><summary>別枠の履歴 ${r.log.length}件</summary><ul>${log}</ul></details>`:'出力済み・固定'}
@@ -320,7 +321,7 @@
         ${link('tab','出力済みから探す','items')}
         <div class="sx-total">修正対象 ${num(n)}品</div>
         <p class="sx-text">全員の提出・同期後に出力します。販売管理で元の登録を照会し、該当品を最終合計に訂正してください。</p>
-        ${button('exportCorrections','修正商品だけをCSV出力','dark','',!n||this.readonly||this.data.barriers.length>0)}
+        ${button('exportCorrections','修正商品だけをCSV出力','dark','',!n||this.readonly||this.data.barriers.length>0||!!this.data.unknownCount)}
         </div>`+this.scopeRows().map(r=>this.itemCard(r,false)).join('');
     }
     async adjust(r){
@@ -482,7 +483,7 @@
       if(!rows.length)return;
       if(this.pendingIssue)throw new Error('前の発行結果を「最新にする」で確認してください。');
       const totals=F.totals(rows.map(saleRow));
-      const msg=`${d.date}　${num(totals.count)}品\n数量 ${num(totals.quantity)}　評価額 ${F.money(totals.valuation)}\n${[...new Set(rows.map(label))].join('、')}${rows.length===1 ? '\n'+rows[0].code+' '+rows[0].name:''}\n\n全保管場所の合計と単価を確認し、未送信や未反映の入出荷がないことを担当者に確認してください。\n\n発行すると元の数量が固定され、以後の追加は別枠になります。次回の通常出力から外れます。販売管理への入力は行いません。`;
+      const msg=`${d.unknownCount?'不明品 '+num(d.unknownCount)+'件は除外して発行します。後から紐付けた分は別枠に入ります。\n':''}${d.date}　${num(totals.count)}品\n数量 ${num(totals.quantity)}　評価額 ${F.money(totals.valuation)}\n${[...new Set(rows.map(label))].join('、')}${rows.length===1 ? '\n'+rows[0].code+' '+rows[0].name:''}\n\n全保管場所の合計と単価を確認し、未送信や未反映の入出荷がないことを担当者に確認してください。\n\n発行すると元の数量が固定され、以後の追加は別枠になります。次回の通常出力から外れます。販売管理への入力は行いません。`;
       if(!await confirmYes('未出力分を発行しますか？',msg,'確認して発行'))return;
       await this.readyHere();
       const lines=rows.map(r=>({code:r.code,tag:r.tag,checked:r.state==='review'}));

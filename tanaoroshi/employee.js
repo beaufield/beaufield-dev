@@ -1968,13 +1968,17 @@ Object.assign(ACT, {
     const code = x.value === "対象外" ? null : x.value;
     const i = code && S.index.byCode.get(code);
     if (code && !i) return toast("商品コードが見つかりません", "error");
+    const extraBatch = issuedBatch(code);
+    if (extraBatch === "") return toast("再発行待ちです。発行後に紐付けてください。", "error");
     const expectedIds = code ? C.groupIds(S.view, code, e.place, e.tier) : [];
     const placeName = C.placeLabel(C.location(e.place, e.tier));
     const existing = code && S.view.byKey.get(code + "|" + C.location(e.place, e.tier));
     if (
       !(await confirmYes(
-        "紐付け内容の確認",
-        code
+        extraBatch ? "出力済み商品の別枠に追加" : "紐付け内容の確認",
+        extraBatch
+          ? `${placeName}の不明品 ${e.qty} ${i.unit} を「${i.name}」の別枠に加えます。元の出力は変わりません。同じ現物を既に数えていないか確認してください。`
+          : code
           ? `${placeName}で${S.users[e.userId] || e.userId}が仮登録した ${e.qty} ${i.unit} を「${i.name}」へ加えます。この場所は ${existing?.qty ?? 0} → ${(existing?.qty ?? 0) + e.qty} ${i.unit}。同じ現物を既に記録している場合は戻ってください。`
           : "この発見記録を対象外とします。",
         "確認した",
@@ -1994,6 +1998,7 @@ Object.assign(ACT, {
       why.key === "ok" &&
       why.value &&
       (await employeeAction("unknownResolve", {
+        ...(extraBatch ? {extraBatch, confirmedExtra:true} : {}),
         entryId: d.id,
         code,
         expectedIds,
@@ -2002,7 +2007,8 @@ Object.assign(ACT, {
     ) {
       await reloadEmployee();
       render();
-      await offerSubmit(e.place, "不明品の紐付けを確認して再提出");
+      if (extraBatch) toast(i.name + " の別枠に " + e.qty + i.unit + " 追加しました。別枠を確認してください。");
+      else await offerSubmit(e.place, "不明品の紐付けを確認して再提出");
     }
   },
   requestRecount: async (d) => {
