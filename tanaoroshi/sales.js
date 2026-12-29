@@ -282,7 +282,7 @@
       const places=r.places.map(([p,t,q])=>C.placeLabel(C.location(p,t))+' '+amount(r,q)).join(' ＋ ');
       const why=r.blocks.map(k=>k==='hold'?'保留中・'+r.hold:reasons[k]);
       if(!this.data.revision && r.blocks.includes('price'))why.push('商品.CSVを選択してください');
-      const checks=r.checks.map(k=>k==='different'?'開始時の仕入単価 '+F.money(r.appPrice):reasons[k]);
+      const checks=r.checks.filter(k=>k!=='different').map(k=>reasons[k]);
       const previous= !x?'':`<div class="sx-meta">第${x.no}回・${esc(stages[x.stage])}${x.version>1?'・第'+x.version+'版':''}</div>`;
       let change='';
       if(reportable(r)){
@@ -301,6 +301,7 @@
         <div class="sx-line"><span class="sx-code">${esc(r.code)}　${esc(label(r))}</span>${status[r.state]}</div>
         <b>${esc(r.name)}</b>${change}
         <div class="sx-text">${x?.own?'元の集計':'合計'} <b>${esc(amount(r))}</b>　評価単価 ${esc(F.money(r.price))}</div>
+        ${r.checks.includes('different')?'<div class="muted">基準仕入単価を使用（開始時の仕入単価 '+esc(F.money(r.appPrice))+'）</div>':''}
         ${places?`<div class="muted">${esc(places)}</div>`:''}
         ${checks.length?`<div class="sx-meta">${flag(checks.join('・'),'caution')}</div>`:''}
         ${why.length?`<div class="sx-meta sx-warn">${esc(why.join('・'))}</div>`:''}
@@ -468,7 +469,7 @@
       }
       if(!prices.length)throw new Error('対象の商品と単価が1件も一致しません。選んだファイルを確認してください。');
       const missing=d.rows.length-prices.length;
-      const message=`${file.name}\n対象日 ${d.date}　基準仕入単価 ${num(prices.length)}品\n開始時の仕入単価との差 ${num(diff)}品・0円 ${num(zero)}品\n単価なし ${num(missing)}品は保留です。`+
+      const message=`${file.name}\n対象日 ${d.date}　基準仕入単価 ${num(prices.length)}品\n開始時の仕入単価と異なる ${num(diff)}品も基準仕入単価を使用・0円 ${num(zero)}品\n単価なし ${num(missing)}品は保留です。`+
         (changed?`\n発行済み ${changed}品の単価が変わるか、空欄になります。古い控えを使用しないでください。`:'')+
         (d.revision?'\n取り込み済みの単価を今回の一覧で置き換えます。':'')+
         '\nこの対象日の評価に使う商品.CSVであることを確認してください。';
