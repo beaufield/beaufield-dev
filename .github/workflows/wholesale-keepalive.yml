@@ -1,12 +1,15 @@
 # 問屋商品マスター（Supabase 無料プロジェクト）の生存確認。
-# 無料プロジェクトは1週間アクセスがないと一時停止するため、毎日1回、データを返さない入口 ws_ping を呼ぶ。
+# 無料プロジェクトは、直近1週間の問い合わせが少ないと一時停止する。公式の目安は「1日に数回」なので、
+# 4時間おき（1日6回）に、データを返さない入口 ws_ping を呼ぶ。毎日1回では足りなかった（2027-01-02 に変更）。
+# GitHub の定期実行は数時間遅れたり抜けたりすることがあるため、少し多めの回数にしてある
+# https://supabase.com/docs/guides/platform/free-project-pausing
 # 失敗が続いたら（止まっている・つながらない）この実行が失敗になり、GitHub から通知メールが届く。
 # 置き場所: beaufield/beaufield-dev の .github/workflows/wholesale-keepalive.yml（原本は 問屋商品マスター/app/portal/）
 # URL と publishable key は画面（wholesale/config.js）にも載っている公開してよい値。秘密の鍵は使わない
 name: wholesale-keepalive
 on:
   schedule:
-    - cron: '17 0 * * *'   # 毎日 9:17（日本時間）
+    - cron: '17 */4 * * *'   # 日本時間の 1:17・5:17・9:17・13:17・17:17・21:17
   workflow_dispatch: {}
 permissions: {}
 concurrency:
